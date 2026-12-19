@@ -110,6 +110,8 @@ class MemoryRunner:
         organizer_index_override=None,
         organizer_changes=None,
         per_input_fail_reason="simulated analyzer failure",
+        extra_files=None,
+        extra_index_lines=None,
     ):
         self.store = MemoryStore(memory_dir)
         self.names = list(names)
@@ -120,6 +122,8 @@ class MemoryRunner:
         self.organizer_index_override = organizer_index_override
         self.organizer_changes = organizer_changes or ["organized memory"]
         self.per_input_fail_reason = per_input_fail_reason
+        self.extra_files = dict(extra_files or {})
+        self.extra_index_lines = list(extra_index_lines or [])
         self.lock = threading.Lock()
         self.active = 0
         self.max_active = 0
@@ -154,6 +158,15 @@ class MemoryRunner:
                 with self.store.lock:
                     for fname, text in self.stubs.items():
                         (self.store.root / fname).write_text(text, encoding="utf-8")
+                    for fname, text in self.extra_files.items():
+                        (self.store.root / fname).write_text(text, encoding="utf-8")
+                    if self.extra_index_lines:
+                        idx = self.store.root / "_index.md"
+                        text = idx.read_text(encoding="utf-8") if idx.exists() else "# Memory index\n"
+                        if not text.endswith("\n"):
+                            text += "\n"
+                        text += "\n".join(self.extra_index_lines) + "\n"
+                        idx.write_text(text, encoding="utf-8")
                     actual = self.store.index_entries() or 0
                 if self.organizer_fail:
                     return ThreadOutcome(ok=False, reason="simulated organizer failure", model="fake", turns=1)
@@ -592,17 +605,277 @@ def test_placeholder_cleanup_in_orchestrator(tmp_path):
     assert (rec / "memory_before").is_dir()
 
 
-def test_organizer_index_count_mismatch_with_actual_index(tmp_path):
+@pytest.mark.parametrize("reported", [1, 9])
+def test_healthy_structure_self_reported_index_count_is_only_a_warning(tmp_path, reported):
     paths = write_transcripts(tmp_path)
     cfg = make_config(tmp_path)
     script = build_script(paths, cfg.memory_dir)
-    runner = MemoryRunner(cfg.memory_dir, ["01-alpha.txt", "02-beta.txt"], organizer_index_override=9)
-    responses = happy_lead_responses(script, expected=2, processed=2, index_entries=9)
+    runner = MemoryRunner(cfg.memory_dir, ["01-alpha.txt", "02-beta.txt"], organizer_index_override=reported)
+    responses = happy_lead_responses(script, expected=2, processed=2, index_entries=reported)
+    code, llm, out, err = run_orch(cfg, responses, runner)
+    assert code == EXIT_OK, err
+    assert err == ""
+    rec = find_record_dir(tmp_path)
+    report = json.loads((rec / "report.json").read_text())
+    assert report["status"] == "success"
+    assert report["exit_code"] == 0
+    assert report["problems"] == []
+    # warnings recorded at top level and in reconciliation, with reported and actual values
+    warnings = report["warnings"]
+    assert warnings and warnings == report["reconciliation"]["warnings"]
+    joined = " | ".join(warnings)
+    assert f"organizer self-reported index_entries={reported} but _index.md lists 2 entries" in joined
+    assert "structure checks passed, using actual 2" in joined
+    assert f"lead self-reported index_entries={reported} but _index.md lists 2 entries" in joined
+    # reconciliation keeps the raw differences transparently, separated from fatal ones
+    rec_info = report["reconciliation"]
+    assert rec_info["consistent"] is True
+    assert rec_info["structure_ok"] is True
+    assert all(rec_info["structure"].values())
+    assert rec_info["fatal_mismatches"] == []
+    assert f"organizer returned index_entries={reported} but _index.md currently lists 2 entries" in rec_info["mismatches"]
+    assert f"lead reported index_entries={reported} but _index.md currently lists 2 entries" in rec_info["mismatches"]
+    assert rec_info["index_entries_actual"] == 2
+    assert report["memory"]["index_entries_actual"] == 2
+    assert report["memory"]["memory_files"] == 2
+    assert report["memory"]["missing_from_index"] == []
+    assert report["memory"]["dangling_index_entries"] == []
+    assert report["organizer"]["index_entries"] == reported  # self-reported value is still shown
+    # memory directory was not altered by the warning handling
+    index_text = (cfg.memory_dir / "_index.md").read_text()
+    assert index_text.count("[[01-alpha]]") == 1 and index_text.count("[[02-beta]]") == 1
+    assert sorted(p.name for p in cfg.memory_dir.glob("*.md")) == ["01-alpha.md", "02-beta.md", "_index.md"]
+    # terminal summary and Markdown report show the non-fatal warning clearly
+    assert "Reconciliation: consistent (with warnings)" in out
+    assert "Warnings (" in out and "warning: organizer self-reported index_entries=" in out
+    assert "INCONSISTENT" not in out
+    md = (rec / "report.md").read_text()
+    assert "Consistent: **True** (with warnings)" in md
+    assert "## Warnings (non-fatal)" in md
+    assert f"organizer self-reported index_entries={reported} but _index.md lists 2 entries" in md
+    assert "INCONSISTENT" not in md
+
+
+def test_missing_from_index_keeps_index_count_mismatch_fatal(tmp_path):
+    paths = write_transcripts(tmp_path)
+    cfg = make_config(tmp_path)
+    script = build_script(paths, cfg.memory_dir)
+    runner = MemoryRunner(
+        cfg.memory_dir,
+        ["01-alpha.txt", "02-beta.txt"],
+        organizer_index_override=5,
+        extra_files={"unindexed.md": "---\nname: unindexed\ndescription: not in index\n---\n\nFact\n"},
+    )
+    responses = happy_lead_responses(script, expected=2, processed=2, index_entries=5)
+    code, llm, out, err = run_orch(cfg, responses, runner)
+    assert code == EXIT_FAILURE
+    report = json.loads((find_record_dir(tmp_path) / "report.json").read_text())
+    rec_info = report["reconciliation"]
+    assert rec_info["structure_ok"] is False
+    assert rec_info["structure"]["index_matches_memory_files"] is False
+    assert report["memory"]["missing_from_index"] == ["unindexed.md"]
+    assert rec_info["warnings"] == []
+    assert report["warnings"] == []
+    assert rec_info["consistent"] is False
+    assert any("organizer returned index_entries=5 but _index.md currently lists 2" in m for m in rec_info["fatal_mismatches"])
+    assert any("reconciliation mismatches" in p for p in report["problems"])
+    assert "INCONSISTENT" in (find_record_dir(tmp_path) / "report.md").read_text()
+
+
+def test_dangling_index_entry_keeps_index_count_mismatch_fatal(tmp_path):
+    paths = write_transcripts(tmp_path)
+    cfg = make_config(tmp_path)
+    script = build_script(paths, cfg.memory_dir)
+    runner = MemoryRunner(
+        cfg.memory_dir,
+        ["01-alpha.txt", "02-beta.txt"],
+        organizer_index_override=5,
+        extra_index_lines=["[[ghost-topic]] — entry with no file"],
+    )
+    responses = happy_lead_responses(script, expected=2, processed=2, index_entries=5)
+    code, llm, out, err = run_orch(cfg, responses, runner)
+    assert code == EXIT_FAILURE
+    report = json.loads((find_record_dir(tmp_path) / "report.json").read_text())
+    rec_info = report["reconciliation"]
+    assert rec_info["structure_ok"] is False
+    assert report["memory"]["dangling_index_entries"] == ["ghost-topic"]
+    assert rec_info["warnings"] == []
+    assert rec_info["consistent"] is False
+    assert any("organizer returned index_entries=5" in m for m in rec_info["fatal_mismatches"])
+    assert rec_info["index_entries_actual"] == 3
+
+
+def test_healthy_structure_lead_index_entries_differs_from_organizer_is_fatal(tmp_path):
+    paths = write_transcripts(tmp_path)
+    cfg = make_config(tmp_path)
+    script = build_script(paths, cfg.memory_dir)
+    # organizer is right (2 == actual), but the lead reports 1 instead of the organizer's 2
+    runner = MemoryRunner(cfg.memory_dir, ["01-alpha.txt", "02-beta.txt"])
+    responses = happy_lead_responses(script, expected=2, processed=2, index_entries=1)
+    code, llm, out, err = run_orch(cfg, responses, runner)
+    assert code == EXIT_FAILURE
+    report = json.loads((find_record_dir(tmp_path) / "report.json").read_text())
+    rec_info = report["reconciliation"]
+    assert rec_info["structure_ok"] is True  # all structural checks pass
+    assert rec_info["consistent"] is False
+    assert any(
+        "lead reported index_entries=1 but the organizer returned 2" in m
+        for m in rec_info["fatal_mismatches"]
+    )
+    # the lead-vs-actual difference is still visible as a non-fatal warning
+    assert any("lead self-reported index_entries=1 but _index.md lists 2" in w for w in rec_info["warnings"])
+    assert any("reconciliation mismatches" in p for p in report["problems"])
+    assert "INCONSISTENT" in (find_record_dir(tmp_path) / "report.md").read_text()
+
+
+def test_healthy_structure_organized_mismatch_is_fatal(tmp_path):
+    paths = write_transcripts(tmp_path)
+    cfg = make_config(tmp_path)
+    script = build_script(paths, cfg.memory_dir)
+    runner = MemoryRunner(cfg.memory_dir, ["01-alpha.txt", "02-beta.txt"])
+    responses = happy_lead_responses(
+        script, expected=2, processed=2, index_entries=2, organized=False, changes=[]
+    )
     code, *_ = run_orch(cfg, responses, runner)
     assert code == EXIT_FAILURE
     report = json.loads((find_record_dir(tmp_path) / "report.json").read_text())
-    assert report["reconciliation"]["consistent"] is False
-    assert any("_index.md currently lists 2" in m for m in report["reconciliation"]["mismatches"])
+    rec_info = report["reconciliation"]
+    assert rec_info["structure_ok"] is False
+    assert any("organized=false" in m for m in rec_info["fatal_mismatches"])
+    assert rec_info["warnings"] == []
+    assert rec_info["consistent"] is False
+
+
+def test_healthy_structure_failures_mismatch_is_fatal(tmp_path):
+    paths = write_transcripts(tmp_path)
+    cfg = make_config(tmp_path)
+    script = build_script(paths, cfg.memory_dir)
+    runner = MemoryRunner(cfg.memory_dir, ["01-alpha.txt", "02-beta.txt"])
+    responses = happy_lead_responses(
+        script,
+        expected=2,
+        processed=2,
+        index_entries=2,
+        failures=[{"input": paths[0], "reason": "lead invented a failure"}],
+    )
+    code, *_ = run_orch(cfg, responses, runner)
+    assert code == EXIT_FAILURE
+    report = json.loads((find_record_dir(tmp_path) / "report.json").read_text())
+    rec_info = report["reconciliation"]
+    assert rec_info["structure_ok"] is False
+    assert rec_info["consistent"] is False
+    assert any("differ from lead-reported failures" in m for m in rec_info["fatal_mismatches"])
+    assert rec_info["warnings"] == []
+
+
+def test_healthy_structure_processed_mismatch_is_fatal(tmp_path):
+    paths = write_transcripts(tmp_path)
+    cfg = make_config(tmp_path)
+    script = build_script(paths, cfg.memory_dir)
+    runner = MemoryRunner(cfg.memory_dir, ["01-alpha.txt", "02-beta.txt"])
+    responses = happy_lead_responses(script, expected=2, processed=1, index_entries=2)
+    code, *_ = run_orch(cfg, responses, runner)
+    assert code == EXIT_FAILURE
+    report = json.loads((find_record_dir(tmp_path) / "report.json").read_text())
+    rec_info = report["reconciliation"]
+    assert rec_info["consistent"] is False
+    assert any("inputs_processed=1" in m for m in rec_info["fatal_mismatches"])
+    assert rec_info["warnings"] == []
+
+
+def test_analyzer_failure_prevents_index_count_downgrade(tmp_path):
+    paths = write_transcripts(tmp_path)
+    cfg = make_config(tmp_path)
+    script = build_script(paths, cfg.memory_dir)
+    failure_reason = "simulated analyzer failure: 01-alpha.txt"
+    runner = MemoryRunner(
+        cfg.memory_dir,
+        ["01-alpha.txt", "02-beta.txt"],
+        fail_inputs=["01-alpha.txt"],
+        organizer_index_override=5,
+    )
+    responses = happy_lead_responses(
+        script,
+        expected=2,
+        processed=1,
+        index_entries=5,
+        failures=[{"input": paths[0], "reason": failure_reason}],
+        organized=True,
+    )
+    code, *_ = run_orch(cfg, responses, runner)
+    assert code == EXIT_FAILURE
+    report = json.loads((find_record_dir(tmp_path) / "report.json").read_text())
+    rec_info = report["reconciliation"]
+    assert rec_info["structure_ok"] is False
+    assert rec_info["structure"]["analyzers_ok"] is False
+    assert rec_info["warnings"] == []
+    assert rec_info["consistent"] is False
+    assert any("organizer returned index_entries=5" in m for m in rec_info["fatal_mismatches"])
+    assert any("analyzer failure" in p for p in report["problems"])
+    assert "INCONSISTENT" in (find_record_dir(tmp_path) / "report.md").read_text()
+
+
+def test_reconcile_memory_files_count_mismatch_blocks_downgrade():
+    from dreaming.engine import RunResult
+
+    inputs = [{"path": "/t/a.txt", "name": "a.txt"}]
+    run = RunResult(
+        run_id="run-1",
+        ok=True,
+        started=True,
+        result=None,
+        error=None,
+        timed_out=False,
+        budget_exceeded=False,
+        threads=[
+            {"thread_id": "t1", "agent": "transcript-analyzer", "status": "ok", "input": "/t/a.txt", "input_file": "a.txt", "result": {"summary": "s"}},
+            {"thread_id": "t2", "agent": "memory-organizer", "status": "ok", "input": None, "input_file": None, "result": {"index_entries": 4, "changes": ["c"]}},
+        ],
+        max_concurrency=1,
+        started_at="",
+        ended_at="",
+        duration_s=0.1,
+        script="",
+    )
+    report = {
+        "inputs_expected": 1,
+        "inputs_processed": 1,
+        "failures": [],
+        "organized": True,
+        "index_entries": 4,
+        "changes": ["c"],
+    }
+    # missing_from_index/dangling empty but memory_files (1) != index_entries_actual (3)
+    rec = reconcile(
+        expected_inputs=inputs,
+        counted_run=run,
+        report=report,
+        index_entries_actual=3,
+        index_present=True,
+        missing_from_index=[],
+        dangling_index_entries=[],
+        memory_files=1,
+    )
+    assert rec["structure_ok"] is False
+    assert rec["warnings"] == []
+    assert rec["consistent"] is False
+    assert len(rec["fatal_mismatches"]) == 2
+
+    healthy = reconcile(
+        expected_inputs=inputs,
+        counted_run=run,
+        report=report,
+        index_entries_actual=3,
+        index_present=True,
+        missing_from_index=[],
+        dangling_index_entries=[],
+        memory_files=3,
+    )
+    assert healthy["structure_ok"] is True
+    assert healthy["consistent"] is True
+    assert healthy["fatal_mismatches"] == []
+    assert len(healthy["warnings"]) == 2
+    assert len(healthy["mismatches"]) == 2
 
 
 def test_budget_exceeded_from_lead_exits_4_and_keeps_records(tmp_path):

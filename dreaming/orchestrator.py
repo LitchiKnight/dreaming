@@ -197,7 +197,20 @@ def reconcile(
     counted_run: RunResult | None,
     report: dict[str, Any] | None,
     index_entries_actual: int | None = None,
+    index_present: bool | None = None,
+    missing_from_index: list[str] | None = None,
+    dangling_index_entries: list[str] | None = None,
+    memory_files: int | None = None,
 ) -> dict[str, Any]:
+    """Reconcile engine thread records with the lead's JSON report.
+
+    A self-reported ``index_entries`` difference against the real ``_index.md`` entry count
+    is downgraded to a non-fatal warning (recorded in ``warnings``) only when all structural
+    checks pass (see ``structure``): every analyzer succeeded, the organizer completed and
+    the lead reported ``organized: true``, the lead's failures match the engine and are
+    empty, and ``_index.md`` exists with a one-to-one mapping to the memory files. All other
+    differences, and index differences under any structural problem, stay fatal.
+    """
     expected_by_name = {item["name"]: item for item in expected_inputs}
     expected_by_path = {item["path"]: item for item in expected_inputs}
 
@@ -256,6 +269,7 @@ def reconcile(
     organizer_ok, organizer_result, organizer_reason = _organizer_from_threads(threads)
 
     mismatches: list[str] = []
+    index_diffs: list[tuple[str, str]] = []
     lead_info: dict[str, Any] = {
         "inputs_expected": None,
         "inputs_processed": None,
@@ -263,6 +277,11 @@ def reconcile(
         "organized": None,
         "index_entries": None,
     }
+    lead_organized: bool | None = None
+    failures_valid = False
+    lead_keys: set[str] = set()
+    engine_keys = {(f["input_file"] or f["input"] or "<unknown>") for f in engine_failures}
+
     if report is None:
         mismatches.append("lead final reply did not contain a parseable JSON report")
     else:
@@ -313,34 +332,71 @@ def reconcile(
             mismatches.append(
                 f"lead reported organized={str(lead_organized).lower()} but engine organizer thread ok={str(organizer_ok).lower()}"
             )
-        if not isinstance(failures_raw, list):
+        failures_valid = isinstance(failures_raw, list)
+        if not failures_valid:
             mismatches.append("lead report is missing a failures list")
         else:
             lead_keys = {
                 (f["input_file"] or f["input"] or "<unknown>") for f in lead_failures
-            }
-            engine_keys = {
-                (f["input_file"] or f["input"] or "<unknown>") for f in engine_failures
             }
             if lead_keys != engine_keys:
                 mismatches.append(
                     f"engine analyzer failures {sorted(engine_keys)} differ from lead-reported failures {sorted(lead_keys)}"
                 )
         if organizer_ok and organizer_result is not None:
-            if lead_index_entries is not None and lead_index_entries != organizer_result["index_entries"]:
+            organizer_count = organizer_result["index_entries"]
+            # lead vs organizer is always fatal (not a self-report-vs-file difference).
+            if lead_index_entries is not None and lead_index_entries != organizer_count:
                 mismatches.append(
-                    f"lead reported index_entries={lead_index_entries} but the organizer returned {organizer_result['index_entries']}"
+                    f"lead reported index_entries={lead_index_entries} but the organizer returned {organizer_count}"
                 )
             if index_entries_actual is not None and lead_index_entries is not None and lead_index_entries != index_entries_actual:
-                mismatches.append(
-                    f"lead reported index_entries={lead_index_entries} but _index.md currently lists {index_entries_actual} entries"
+                index_diffs.append(
+                    (
+                        f"lead reported index_entries={lead_index_entries} but _index.md currently lists {index_entries_actual} entries",
+                        f"lead self-reported index_entries={lead_index_entries} but _index.md lists {index_entries_actual} entries; structure checks passed, using actual {index_entries_actual}",
+                    )
                 )
-            if index_entries_actual is not None and organizer_result["index_entries"] != index_entries_actual:
-                mismatches.append(
-                    f"organizer returned index_entries={organizer_result['index_entries']} but _index.md currently lists {index_entries_actual} entries"
+            if index_entries_actual is not None and organizer_count != index_entries_actual:
+                index_diffs.append(
+                    (
+                        f"organizer returned index_entries={organizer_count} but _index.md currently lists {index_entries_actual} entries",
+                        f"organizer self-reported index_entries={organizer_count} but _index.md lists {index_entries_actual} entries; structure checks passed, using actual {index_entries_actual}",
+                    )
                 )
 
-    consistent = report is not None and not mismatches
+    structure = {
+        "analyzers_ok": (
+            len(analyzed_names) == len(expected_inputs)
+            and not missing_inputs
+            and not engine_failures
+        ),
+        "organizer_ok": bool(organizer_ok and lead_organized is True),
+        "lead_failures_match_engine_and_empty": bool(
+            report is not None and failures_valid and lead_keys == engine_keys and not lead_keys
+        ),
+        "index_present": index_present is True,
+        "index_matches_memory_files": bool(
+            index_present is True
+            and missing_from_index == []
+            and dangling_index_entries == []
+            and memory_files is not None
+            and index_entries_actual is not None
+            and memory_files == index_entries_actual
+        ),
+    }
+    structure_ok = all(structure.values())
+
+    fatal_mismatches = list(mismatches)
+    warnings: list[str] = []
+    for raw_diff, warning_text in index_diffs:
+        mismatches.append(raw_diff)
+        if structure_ok:
+            warnings.append(warning_text)
+        else:
+            fatal_mismatches.append(raw_diff)
+
+    consistent = report is not None and not fatal_mismatches
     return {
         "expected_inputs": len(expected_inputs),
         "analyzed_count": len(analyzed_names),
@@ -353,7 +409,11 @@ def reconcile(
         "organizer_reason": organizer_reason,
         "index_entries_actual": index_entries_actual,
         "lead": lead_info,
+        "structure": structure,
+        "structure_ok": structure_ok,
         "mismatches": mismatches,
+        "fatal_mismatches": fatal_mismatches,
+        "warnings": warnings,
         "consistent": consistent,
     }
 
@@ -600,7 +660,12 @@ class Orchestrator:
             counted_run=counted_run,
             report=report_obj,
             index_entries_actual=index_entries_actual,
+            index_present=consistency["index_present"],
+            missing_from_index=consistency["missing_from_index"],
+            dangling_index_entries=consistency["dangling_index_entries"],
+            memory_files=consistency["memory_files"],
         )
+        warnings = list(reconciliation.get("warnings") or [])
 
         records.snapshot_memory("memory_after", memory_dir)
 
@@ -675,7 +740,8 @@ class Orchestrator:
                     + (f": {reconciliation['organizer_reason']}" if reconciliation["organizer_reason"] else "")
                 )
             if report_obj is not None and not reconciliation["consistent"]:
-                problems.append("reconciliation mismatches: " + "; ".join(reconciliation["mismatches"]))
+                fatal_mismatches = reconciliation.get("fatal_mismatches", reconciliation["mismatches"])
+                problems.append("reconciliation mismatches: " + "; ".join(fatal_mismatches))
             if workflow_print_error:
                 problems.append(f"could not ask lead to print the workflow: {workflow_print_error}")
             exit_code = EXIT_OK if not problems else EXIT_FAILURE
@@ -757,6 +823,7 @@ class Orchestrator:
                 "printed_matches_script": printed_matches,
             },
             "usage": usage_snapshot,
+            "warnings": warnings,
             "problems": problems,
         }
 

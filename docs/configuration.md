@@ -159,8 +159,23 @@ DEEPSEEK_API_KEY=your-deepseek-api-key
 
 | Code | Meaning |
 | --- | --- |
-| 0 | Run succeeded: lead JSON parsed, every transcript analyzed by an analyzer thread, organizer completed, reconciliation consistent. |
-| 1 | Run failed: analyzer failure, organizer not completed, lead reported 0 processed (after one retry), engine run error, unparseable lead JSON, reconciliation mismatch, or no workflow run started. |
+| 0 | Run succeeded: lead JSON parsed, every transcript analyzed by an analyzer thread, organizer completed, no fatal reconciliation difference. When all structural checks pass, a self-reported `index_entries` count that differs from the real `_index.md` entry count is downgraded to a non-fatal warning and the run still exits 0. |
+| 1 | Run failed: analyzer failure, organizer not completed, lead reported 0 processed (after one retry), engine run error, unparseable lead JSON, a fatal reconciliation difference (including lead `index_entries` != organizer's return, `organized`/`failures`/`inputs_processed` mismatches, or any index difference while structural checks fail), or no workflow run started. |
 | 2 | Configuration error (missing API key, invalid value, out of range, bad CLI usage). |
 | 3 | Input validation error (missing transcript directory, unsafe file name, empty directory, more than 500 files). No records or memory directory are created. |
 | 4 | Budget exceeded: estimated cost reached `--budget-usd`; no new LLM requests were sent; completed memory and snapshots are kept. |
+
+### Reconciliation warnings
+
+Structural checks pass when: every analyzer thread is ok (`engine_failures` empty, no
+`missing_inputs`, analyzed count == expected), the organizer thread is ok and the lead
+reported `organized: true`, the lead `failures` list matches the engine and is empty, and
+`_index.md` exists with `missing_from_index=[]`, `dangling_index_entries=[]` and
+`memory_files == index_entries_actual`.
+
+When all structural checks pass, a difference between the self-reported `index_entries`
+(organizer result and/or lead JSON) and the real `_index.md` entry count is recorded as a
+non-fatal warning in `report.json` (`warnings`, `reconciliation.warnings`), while the raw
+difference stays visible in `reconciliation.mismatches` and `reconciliation.fatal_mismatches`
+is empty; the run exits 0 and the memory directory is not modified. Every other mismatch
+stays fatal and exits 1.

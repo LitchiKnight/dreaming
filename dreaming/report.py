@@ -88,11 +88,21 @@ def print_summary(report: dict[str, Any], out: TextIO | None = None) -> None:
         + (f" (first report reason: {retry.get('reason')})" if retry.get("performed") and retry.get("reason") else ""),
         file=out,
     )
+    warnings = report.get("warnings") or rec.get("warnings") or []
+    fatal_mismatches = rec.get("fatal_mismatches", rec.get("mismatches", []))
+    if rec.get("consistent"):
+        recon_state = "consistent (with warnings)" if warnings else "consistent"
+    else:
+        recon_state = "INCONSISTENT"
     print(
-        f"Reconciliation: {'consistent' if rec.get('consistent') else 'INCONSISTENT'}"
-        + ("" if rec.get("consistent") else " -> " + "; ".join(rec.get("mismatches", []))),
+        f"Reconciliation: {recon_state}"
+        + ("" if rec.get("consistent") else " -> " + "; ".join(fatal_mismatches)),
         file=out,
     )
+    if warnings:
+        print(f"Warnings ({len(warnings)}) [non-fatal]:", file=out)
+        for warning in warnings:
+            print(f"  - warning: {warning}", file=out)
     organizer = report.get("organizer", {})
     print(
         f"Organizer: ok={organizer.get('ok')} index_entries={organizer.get('index_entries')} "
@@ -218,6 +228,13 @@ def render_markdown(report: dict[str, Any]) -> str:
     sections.append("\n".join(lead_lines))
 
     rec = report.get("reconciliation", {})
+    warnings = report.get("warnings") or rec.get("warnings") or []
+    fatal_mismatches = rec.get("fatal_mismatches", rec.get("mismatches", []))
+    consistent_text = f"**{rec.get('consistent')}**"
+    if not rec.get("consistent"):
+        consistent_text += " (INCONSISTENT)"
+    elif warnings:
+        consistent_text += " (with warnings)"
     rec_lines = [
         "## Reconciliation: engine thread records vs lead JSON\n",
         f"- Expected transcripts: {rec.get('expected_inputs', 0)}",
@@ -225,15 +242,18 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"- Missing inputs: {rec.get('missing_inputs', [])}",
         f"- Organizer completed: {rec.get('organizer_ok')}"
         + (f" ({rec.get('organizer_reason')})" if rec.get("organizer_reason") else ""),
+        f"- Structure checks passed: **{rec.get('structure_ok')}**"
+        + (f" ({json.dumps(rec.get('structure'))})" if rec.get("structure") is not None else ""),
         f"- Lead JSON: inputs_expected={rec.get('lead', {}).get('inputs_expected')}, "
         f"inputs_processed={rec.get('lead', {}).get('inputs_processed')}, "
         f"organized={rec.get('lead', {}).get('organized')}, "
         f"index_entries={rec.get('lead', {}).get('index_entries')}",
-        f"- Consistent: **{rec.get('consistent')}**"
-        + ("" if rec.get("consistent") else " (INCONSISTENT)"),
+        f"- Consistent: {consistent_text}",
     ]
-    if rec.get("mismatches"):
-        rec_lines += ["- Mismatches:"] + [f"  - {m}" for m in rec["mismatches"]]
+    if fatal_mismatches:
+        rec_lines += ["- Fatal mismatches:"] + [f"  - {m}" for m in fatal_mismatches]
+    if warnings:
+        rec_lines += ["- Warnings (non-fatal):"] + [f"  - {w}" for w in warnings]
     if rec.get("engine_failures"):
         rec_lines += ["- Engine analyzer failures:"] + [
             f"  - {f.get('input')}: {f.get('reason')}" for f in rec["engine_failures"]
@@ -347,6 +367,10 @@ def render_markdown(report: dict[str, Any]) -> str:
     )
 
     problems = report.get("problems", [])
+    warnings = report.get("warnings") or rec.get("warnings") or []
+    sections.append(
+        "## Warnings (non-fatal)\n\n" + ("\n".join(f"- {w}" for w in warnings) if warnings else "- None")
+    )
     sections.append(
         "## Problems\n\n" + ("\n".join(f"- {p}" for p in problems) if problems else "- None")
     )

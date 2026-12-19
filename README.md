@@ -104,18 +104,36 @@ DREAMING_ORGANIZER_MODEL=deepseek-flash python3 run_dream.py --thinking disabled
 | `workflow_scripts.json` | 每次尝试启动的脚本与 run 元数据 |
 | `lead_printed_workflow.txt`、`lead_print_reply.txt` | lead 被要求逐字打印的 workflow 与完整回复 |
 | `threads.json` | 逐线程记录：agent、brief、输入 transcript、起止时间、状态、结果、失败原因、模型、turn/tool 次数、token 与估算费用、run_id |
-| `report.json`、`report.md` | 完整报告：生效配置、lead 汇总 JSON、引擎核对（analyzed / failures / mismatches）、脚本、organizer 结果、token 用量与费用、耗时、问题列表 |
+| `report.json`、`report.md` | 完整报告：生效配置、lead 汇总 JSON、引擎核对（analyzed / failures / structure / mismatches / fatal_mismatches / warnings）、脚本、organizer 结果、token 用量与费用、耗时、warnings、问题列表 |
 | `memory_before/`、`memory_after/` | 运行前/后的记忆目录快照 |
 
 终端摘要包含：生效配置（key 脱敏）、transcript 总数与跳过项、处理数、失败列表、organizer 结果、
-记忆文件数、`_index.md` 条目数、lead/analyzer/organizer 各角色 token 与估算费用、实际最大并发线程数、总耗时、记录目录路径。
+记忆文件数、`_index.md` 条目数、lead/analyzer/organizer 各角色 token 与估算费用、实际最大并发线程数、总耗时、记录目录路径，
+以及核对结果、非致命 warnings 与致命 problems。
+
+### 核对与警告（自报 `index_entries` 差异）
+
+`report.json` 的 `reconciliation` 保留全部原始差异（`mismatches`），并区分为致命 `fatal_mismatches` 与非致命
+`warnings`（同时写入顶层 `warnings`）。「结构核对全通过」指同时满足：
+
+- 所有 analyzer 线程 ok（`engine_failures` 为空、无 `missing_inputs`、analyzed 数 == expected）；
+- organizer 线程 ok 且 lead 上报 `organized: true`；
+- lead 的 `failures` 列表与引擎一致且为空；
+- `_index.md` 存在，且 `missing_from_index=[]`、`dangling_index_entries=[]`、`memory_files == index_entries_actual`
+  （索引与实际记忆文件一一对应）。
+
+结构核对全通过时，若 organizer / lead **自报的 `index_entries`** 与 `_index.md` 实际条目数不一致（如 organizer 自报 8、
+实际 9），只记为**非致命警告**：报告与终端摘要展示 “warning: organizer self-reported index_entries=8 but _index.md lists 9
+entries; structure checks passed, using actual 9”，`reconciliation` 中仍保留原始差异，退出码为 0、`status` 为 `success`，
+记忆目录不做任何修改。其他任何不一致（lead 上报 `index_entries` ≠ organizer 返回值、`organized`/`failures`/`inputs_processed`
+不符、结构不健康时的索引差异、analyzer 失败、organizer 未完成、0 处理、JSON 解析失败、超预算等）仍为致命错误 / 非 0 退出。
 
 ### 退出码
 
 | 码 | 含义 |
 | --- | --- |
-| 0 | 成功：lead JSON 可解析、所有 transcript 被 analyzer 成功分析、organizer 完成、核对一致 |
-| 1 | 运行失败：analyzer 失败、organizer 未完成、lead 报 0 处理（重试一次后）、引擎 run 出错、lead JSON 无法解析、核对不一致、未启动 run |
+| 0 | 成功：lead JSON 可解析、所有 transcript 被 analyzer 成功分析、organizer 完成、核对无致命不一致（结构核对全通过时，仅自报 `index_entries` 与实际不一致会降级为非致命 warning，仍退出 0） |
+| 1 | 运行失败：analyzer 失败、organizer 未完成、lead 报 0 处理（重试一次后）、引擎 run 出错、lead JSON 无法解析、存在致命核对不一致（含结构不健康时的索引差异、lead 上报 `index_entries` ≠ organizer 返回、organized/failures/processed 不符）、未启动 run |
 | 2 | 配置错误（缺 key、非法值、越界、CLI 用法错误） |
 | 3 | 输入校验错误（目录不存在、文件名不合规、无有效文件、超过 500 个文件）；不会创建记忆目录或记录 |
 | 4 | 预算超限：估算费用达到 `--budget-usd`，停止新请求，保留已完成的记忆快照与记录 |

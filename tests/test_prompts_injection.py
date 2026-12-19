@@ -180,3 +180,45 @@ def test_no_transcript_content_in_lead_system_prompt(tmp_path):
         assert first_line not in lead_prompt
     # lead system prompt contains no file content from example transcripts
     assert "tidewick" not in lead_prompt.lower()
+
+
+def test_organizer_prompt_requires_mechanical_index_recount(tmp_path):
+    cfg = make_config(tmp_path)
+    organizer = build_organizer_system(cfg, cfg.memory_dir)
+    assert "Before you reply, count the entries mechanically" in organizer
+    assert "grep" in organizer
+    assert "^- \\[\\[" in organizer
+    assert "path `_index.md`" in organizer
+    assert "count the matching entry lines in that tool result" in organizer
+    assert "do not rely on memory, earlier counts or mental arithmetic" in organizer
+    assert "index_entries" in organizer
+    # the raw template keeps the {run_preferences} placeholder used by promptlib
+    raw = load_prompt("organizer_system")
+    assert "{run_preferences}" in raw
+    assert "{run_preferences}" not in organizer
+    # custom run preferences are still filled in front of the final instruction
+    with_prefs = build_organizer_system(cfg, cfg.memory_dir, run_preferences="Prefer short entries.")
+    assert "Prefer short entries." in with_prefs
+    assert "When you are done, reply with one JSON object" in with_prefs
+    assert "Before you reply, count the entries mechanically" in with_prefs
+
+
+def test_engine_api_schema_describes_index_entries_and_changes(tmp_path):
+    api = load_prompt("engine_api")
+    index_msg = "number of [[slug]] entry lines in _index.md, counted from the file after the final edit"
+    changes_msg = "one short string per rename, merge or fix, including any left undone"
+    # JSON schema example + JS schema in the example workflow script
+    assert api.count(f'"description": "{index_msg}"') == 1
+    assert api.count(f'description: "{index_msg}"') == 1
+    assert api.count(f'"description": "{changes_msg}"') == 1
+    assert api.count(f'description: "{changes_msg}"') == 1
+    assert api.count(index_msg) == 2
+    assert api.count(changes_msg) == 2
+    lead = build_lead_system(make_config(tmp_path))
+    assert lead.count(index_msg) == 2
+    assert lead.count(changes_msg) == 2
+    # organizer schema mentions "after the final edit" so a stale pre-edit count is not accepted
+    assert "after the final edit" in api
+    readme = (PROJECT_ROOT / "dreaming" / "prompts" / "README.md").read_text()
+    assert "mechanical-recount requirement" in readme
+    assert "^- \\[\\[" in readme

@@ -58,8 +58,15 @@ started with `step.agent` do that.
 {
   "type": "object",
   "properties": {
-    "index_entries": { "type": "integer" },
-    "changes": { "type": "array", "items": { "type": "string" } }
+    "index_entries": {
+      "type": "integer",
+      "description": "number of [[slug]] entry lines in _index.md, counted from the file after the final edit"
+    },
+    "changes": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "one short string per rename, merge or fix, including any left undone"
+    }
   },
   "required": ["index_entries", "changes"]
 }
@@ -120,8 +127,15 @@ return await step.workflow({
           schema: {
             type: "object",
             properties: {
-              index_entries: { type: "integer" },
-              changes: { type: "array", items: { type: "string" } },
+              index_entries: {
+                type: "integer",
+                description: "number of [[slug]] entry lines in _index.md, counted from the file after the final edit",
+              },
+              changes: {
+                type: "array",
+                items: { type: "string" },
+                description: "one short string per rename, merge or fix, including any left undone",
+              },
             },
             required: ["index_entries", "changes"],
           },

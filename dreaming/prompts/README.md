@@ -96,10 +96,16 @@ Changes:
 - Replaced "The platform checks each write or edit before it runs" with the local engine
   behaviour: writes outside `{mem_dir}` (or via traversal/symlink escape) are refused with
   an error text and the change is listed as not done.
-- Kept unchanged: untrusted-content rules, no-secret rule, frontmatter, merge/rename with
-  `MOVED TO [[slug]]` stubs and link repointing, `CONFLICT:` handling, `_index.md`
-  completeness and grouping, 100KB cap, re-read-after-write, no invented facts, and the
-  final one-line JSON `{"index_entries": ..., "changes": [...]}`.
+- Added a mechanical-recount requirement to the final JSON instruction: before replying,
+  after the final edit to `_index.md`, the organizer must count entries with the `grep`
+  tool (pattern `^- \[\[`, path `_index.md`) or a full `read("_index.md")` and set
+  `index_entries` to that tool result's entry-line count rather than relying on memory or
+  mental arithmetic. (Added after an organizer self-report count slip; see F3.)
+- Kept unchanged (apart from the mechanical count above): untrusted-content rules,
+  no-secret rule, frontmatter, merge/rename with `MOVED TO [[slug]]` stubs and link
+  repointing, `CONFLICT:` handling, `_index.md` completeness and grouping, 100KB cap,
+  re-read-after-write, no invented facts, and the final one-line JSON shape
+  `{"index_entries": ..., "changes": [...]}`.
 
 ## `engine_api.md` (new, not from the cookbook)
 
@@ -108,4 +114,6 @@ Written for this project: documents the local workflow engine API that the lead 
 `step.parallel`, `step.agent` (registered agents, options, `{ok:true,...}` /
 `{ok:false, reason}` contract, schema validation), concurrency limit
 `{max_concurrency}` and run timeout `{run_timeout_minutes}` (filled at load time), plus an
-example script shape.
+example script shape. The organizer schema example documents `index_entries` as the number
+of `[[slug]]` entry lines in `_index.md`, counted from the file after the final edit, and
+describes `changes` as one short string per rename/merge/fix.

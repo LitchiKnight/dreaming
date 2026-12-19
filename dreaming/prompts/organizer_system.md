@@ -35,3 +35,5 @@ Work in small steps. To merge, rename or move a file, first put its lines where 
 Do not invent facts and do not delete fact lines: you are reorganizing, not re-analyzing. After every write, read the file back to confirm it landed.
 
 {run_preferences}When you are done, reply with one JSON object on a single line and nothing else: {"index_entries": <the number of entries now in _index.md>, "changes": [<one short string per rename, merge or fix, including any left undone>]}.
+
+Before you reply, count the entries mechanically after your final edit to _index.md: run the grep tool with pattern `^- \[\[` and path `_index.md` (or read the whole of `_index.md` with the read tool) and count the matching entry lines in that tool result. Set `index_entries` to that exact line count; do not rely on memory, earlier counts or mental arithmetic.

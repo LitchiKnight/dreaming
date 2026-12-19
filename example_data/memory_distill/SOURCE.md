@@ -1,7 +1,10 @@
 # Vendored example transcripts
 
-The 11 files in `transcripts/` are copied unmodified from Anthropic's
-`claude-cookbooks` repository (MIT-licensed upstream repository):
+The 11 transcript files in `transcripts/` are copied verbatim (byte-for-byte, with no
+local edits) from Anthropic's `claude-cookbooks` repository (MIT-licensed upstream
+repository). The downloaded upstream source files were verified byte-identical to the
+upstream repository at that time, and the copies delivered in this repository were made
+directly from those downloads:
 
 - Source directory:
   <https://github.com/anthropics/claude-cookbooks/tree/main/managed_agents/example_data/memory_distill/transcripts>

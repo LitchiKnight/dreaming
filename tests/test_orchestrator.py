@@ -828,3 +828,41 @@ def test_reconcile_pure_function():
     rec2 = reconcile(expected_inputs=inputs, counted_run=run, report=None, index_entries_actual=1)
     assert rec2["consistent"] is False
     assert reconcile(expected_inputs=inputs, counted_run=None, report=report)["analyzed_count"] == 0
+
+
+def test_configured_node_bin_from_env_is_used_by_orchestrator(tmp_path):
+    from dreaming.config import resolve_config
+    from dreaming.script_sandbox import resolve_node_bin
+
+    paths = write_transcripts(tmp_path)
+    real = resolve_node_bin()
+    wrapper = tmp_path / "configured-node"
+    marker = tmp_path / "node-called.txt"
+    wrapper.write_text(
+        f'#!/bin/sh\nif [ "$1" != "--version" ]; then printf "%s\\n" "$@" > "{marker}"; fi\nexec "{real}" "$@"\n',
+        encoding="utf-8",
+    )
+    wrapper.chmod(0o755)
+    cfg = resolve_config(
+        cli={
+            "transcripts": str(tmp_path / "transcripts"),
+            "memory_dir": str(tmp_path / "memory_store"),
+            "records_dir": str(tmp_path / "records"),
+            "max_concurrency": "8",
+            "budget_usd": "5",
+        },
+        environ={"DEEPSEEK_API_KEY": TEST_API_KEY, "DREAMING_NODE_BIN": str(wrapper)},
+        dotenv={},
+        project_root=tmp_path,
+    )
+    assert cfg.node_bin == str(wrapper) and cfg.sources["node_bin"] == "env"
+    script = build_script(paths, cfg.memory_dir)
+    runner = MemoryRunner(cfg.memory_dir, ["01-alpha.txt", "02-beta.txt"])
+    responses = happy_lead_responses(script, expected=2, processed=2, index_entries=2)
+    code, llm, out, err = run_orch(cfg, responses, runner)
+    assert code == EXIT_OK, err
+    assert marker.exists()
+    assert "--permission" in marker.read_text(encoding="utf-8")
+    report = json.loads((find_record_dir(tmp_path) / "report.json").read_text())
+    assert report["config"]["node_bin"] == str(wrapper)
+    assert report["config_sources"]["node_bin"] == "env"

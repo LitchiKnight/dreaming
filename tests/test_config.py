@@ -176,7 +176,7 @@ def test_configuration_docs_match_specs():
     expected = []
     for spec in CONFIG_SPECS:
         if spec.default is None:
-            default_text = "— (required)"
+            default_text = "— (required)" if spec.sensitive else "— (auto-detect)"
         elif isinstance(spec.default, float) and spec.default.is_integer():
             default_text = str(int(spec.default))
         else:
@@ -298,3 +298,51 @@ def test_cli_help_exits_zero(capsys):
     assert "--thinking" in capsys.readouterr().out
     assert cli.main(["--version"]) == 0
     assert "dreaming" in capsys.readouterr().out
+
+
+def test_node_bin_is_resolved_from_unified_config(tmp_path):
+    cfg = _resolve(tmp_path)
+    assert cfg.node_bin is None
+    assert cfg.sources["node_bin"] == "default"
+    assert cfg.display_dict()["node_bin"] == "<auto>"
+    shown = {name: value for name, value, _source in cfg.display_items()}
+    assert shown["node_bin"] == "<auto>"
+
+    cfg_env = _resolve(
+        tmp_path, environ={"DEEPSEEK_API_KEY": TEST_API_KEY, "DREAMING_NODE_BIN": "/custom/bin/node"}
+    )
+    assert cfg_env.node_bin == "/custom/bin/node"
+    assert cfg_env.sources["node_bin"] == "env"
+    assert cfg_env.display_dict()["node_bin"] == "/custom/bin/node"
+
+    cfg_dotenv = _resolve(
+        tmp_path,
+        environ={"DEEPSEEK_API_KEY": TEST_API_KEY},
+        dotenv={"DREAMING_NODE_BIN": "/from/dotenv/node"},
+    )
+    assert cfg_dotenv.node_bin == "/from/dotenv/node"
+    assert cfg_dotenv.sources["node_bin"] == "dotenv"
+
+    cfg_mix = _resolve(
+        tmp_path,
+        environ={"DEEPSEEK_API_KEY": TEST_API_KEY, "DREAMING_NODE_BIN": "/env/node"},
+        dotenv={"DREAMING_NODE_BIN": "/dotenv/node"},
+    )
+    assert cfg_mix.node_bin == "/env/node"
+    assert cfg_mix.sources["node_bin"] == "env"
+
+    cfg_blank = _resolve(
+        tmp_path, environ={"DEEPSEEK_API_KEY": TEST_API_KEY, "DREAMING_NODE_BIN": "   "}
+    )
+    assert cfg_blank.node_bin is None
+    assert cfg_blank.display_dict()["node_bin"] == "<auto>"
+
+
+def test_node_bin_from_actual_dotenv_file(tmp_path):
+    (tmp_path / ".env").write_text(
+        "DEEPSEEK_API_KEY=from-dotenv-file\nDREAMING_NODE_BIN=/opt/homebrew/bin/node\n",
+        encoding="utf-8",
+    )
+    cfg = resolve_config(cli={}, environ={}, dotenv=None, project_root=tmp_path)
+    assert cfg.node_bin == "/opt/homebrew/bin/node"
+    assert cfg.sources["node_bin"] == "dotenv"

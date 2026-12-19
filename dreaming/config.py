@@ -133,6 +133,19 @@ CONFIG_SPECS: tuple[ConfigSpec, ...] = (
         example="deepseek-flash",
     ),
     ConfigSpec(
+        key="node_bin",
+        cli=None,
+        env="DREAMING_NODE_BIN",
+        kind="str",
+        default=None,
+        range_text="existing Node.js (v22+) executable path or command name; unset = auto-detect",
+        description=(
+            "Node.js (v22 or newer) executable used to run workflow scripts in the sandbox. "
+            "When unset, the engine looks for node on PATH, then common install locations."
+        ),
+        example="/opt/homebrew/bin/node",
+    ),
+    ConfigSpec(
         key="max_concurrency",
         cli="--max-concurrency",
         env="DREAMING_MAX_CONCURRENCY",
@@ -235,6 +248,7 @@ class Config:
     run_timeout_minutes: int
     budget_usd: float
     thinking: str
+    node_bin: str | None = None
     sources: dict[str, str] = field(default_factory=dict, compare=False, repr=False)
     project_root: Path = field(default=PROJECT_ROOT, compare=False, repr=False)
 
@@ -256,6 +270,8 @@ class Config:
             value = getattr(self, spec.key)
             if spec.sensitive:
                 out[spec.key] = "<redacted>" if value else "<missing>"
+            elif value is None:
+                out[spec.key] = "<auto>"
             elif isinstance(value, Path):
                 out[spec.key] = str(value)
             else:
@@ -269,6 +285,8 @@ class Config:
             value = getattr(self, spec.key)
             if spec.sensitive:
                 shown = "<redacted>" if value else "<missing>"
+            elif value is None:
+                shown = "<auto>"
             elif isinstance(value, Path):
                 shown = str(value)
             else:
@@ -353,12 +371,17 @@ def _parse_value(spec: ConfigSpec, raw: Any, source: str, project_root: Path, er
             return None
         return value
 
+    if raw is None:
+        return None  # optional option left unset (for example node_bin)
+
     if not isinstance(raw, str):
         raw = str(raw)
     text = raw.strip()
 
     if spec.kind in ("str", "enum"):
         if not text:
+            if spec.kind == "str" and spec.default is None:
+                return None  # optional option left blank -> unset (auto)
             errors.append(f"{label}: value must not be empty.")
             return None
         if spec.kind == "enum":
@@ -477,6 +500,7 @@ def resolve_config(
         run_timeout_minutes=values["run_timeout_minutes"],
         budget_usd=values["budget_usd"],
         thinking=values["thinking"],
+        node_bin=values.get("node_bin"),
         sources=sources,
         project_root=project_root,
     )

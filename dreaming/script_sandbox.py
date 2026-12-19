@@ -29,12 +29,34 @@ class SandboxError(RuntimeError):
     """The sandbox could not be started (missing Node, unsupported version, ...)."""
 
 
+NODE_FALLBACK_PATHS = ("/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node")
+
+
 def resolve_node_bin(node_bin: str | None = None) -> str:
-    candidate = node_bin or os.environ.get("DREAMING_NODE_BIN") or shutil.which("node") or "/opt/homebrew/bin/node"
-    if not candidate or not Path(candidate).exists():
+    """Resolve the Node.js binary: configured value, then PATH, then common locations.
+
+    ``node_bin`` comes from the unified configuration (``DREAMING_NODE_BIN`` /
+    ``.env`` / default None). This module never reads environment variables itself.
+    """
+    if node_bin:
+        if Path(node_bin).exists():
+            candidates = [node_bin]
+        else:
+            located = shutil.which(node_bin)
+            candidates = [located] if located else [node_bin]
+    else:
+        candidates = []
+        which = shutil.which("node")
+        if which:
+            candidates.append(which)
+        for fallback in NODE_FALLBACK_PATHS:
+            if fallback not in candidates:
+                candidates.append(fallback)
+    candidate = next((c for c in candidates if c and Path(c).exists()), None)
+    if not candidate:
         raise SandboxError(
             "Node.js (v22 or newer) is required to run workflow scripts, but no node binary "
-            "was found. Install Node.js or set DREAMING_NODE_BIN."
+            "was found. Install Node.js or set DREAMING_NODE_BIN (see docs/configuration.md)."
         )
     try:
         proc = subprocess.run(

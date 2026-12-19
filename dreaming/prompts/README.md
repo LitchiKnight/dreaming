@@ -7,16 +7,24 @@ These prompts are vendored and adapted from Anthropic's `claude-cookbooks` repos
 - Source directory: <https://github.com/anthropics/claude-cookbooks/tree/main/managed_agents/example_data/memory_distill/prompts>
 - Source files: `work_request.md`, `lead_system.md`, `analyzer_system.md`,
   `organizer_system.md`.
-- Fetched/verified 2026-12-19 via the GitHub contents API. `work_request.md`,
-  `lead_system.md` and `analyzer_system.md` were byte-identical to the upstream files at
-  that time; `organizer_system.md` was taken from the copy pre-downloaded by the R&D
-  manager (a GitHub API rate limit hit during the re-check of that one file).
+- Provenance check (2026-12-19): the **upstream source files** that were downloaded for
+  all four prompts were verified byte-identical to the upstream repository at that time —
+  `work_request.md`, `lead_system.md` and `analyzer_system.md` via the GitHub contents
+  API, and `organizer_system.md` by the verification manager via a sparse clone of the
+  upstream repository (the initial download used the copy pre-downloaded by the R&D
+  manager because the unauthenticated GitHub API rate limit was reached during the first
+  re-check of that file).
+- The files delivered here in `dreaming/prompts/` are **adapted versions, not upstream
+  copies** and are not byte-identical to upstream: each was edited as described in its
+  change list below.
 
 Only prompt files were vendored — the repository was not cloned.
 
 ## `work_request.md`
 
-Source: upstream `example_data/memory_distill/prompts/work_request.md`.
+Source: upstream `example_data/memory_distill/prompts/work_request.md` (the downloaded
+upstream source was verified byte-identical to upstream; the delivered file is adapted as
+follows).
 
 Changes:
 - Replaced the hard-coded pace `groups of about 20` with the placeholder
@@ -30,7 +38,9 @@ memory directory path), `input_paths` (absolute local transcript paths, one per 
 
 ## `lead_system.md`
 
-Source: upstream `example_data/memory_distill/prompts/lead_system.md`.
+Source: upstream `example_data/memory_distill/prompts/lead_system.md` (the downloaded
+upstream source was verified byte-identical to upstream; the delivered file is adapted as
+follows).
 
 Changes:
 - Reworded the mount description to local paths ("memory is a local directory of Markdown
@@ -52,7 +62,9 @@ Changes:
 
 ## `analyzer_system.md`
 
-Source: upstream `example_data/memory_distill/prompts/analyzer_system.md`.
+Source: upstream `example_data/memory_distill/prompts/analyzer_system.md` (the downloaded
+upstream source was verified byte-identical to upstream; the delivered file is adapted as
+follows).
 
 Changes:
 - Replaced `/mnt/session/uploads/` and memory-store mount wording with the local memory
@@ -73,7 +85,9 @@ Changes:
 
 ## `organizer_system.md`
 
-Source: upstream `example_data/memory_distill/prompts/organizer_system.md`.
+Source: upstream `example_data/memory_distill/prompts/organizer_system.md` (the downloaded
+upstream source was verified byte-identical to upstream via a sparse clone — see the
+provenance check above; the delivered file is adapted as follows).
 
 Changes:
 - Replaced the mount wording with ``located at {mem_dir} on this machine``.

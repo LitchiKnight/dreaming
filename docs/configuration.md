@@ -33,6 +33,7 @@ left at its default. This page is the full reference; a test
 | lead_model | — | DREAMING_LEAD_MODEL | string | deepseek-v4-pro | non-empty model name | Model for the lead agent that writes and starts the workflow. | deepseek-v4-pro |
 | analyzer_model | — | DREAMING_ANALYZER_MODEL | string | deepseek-flash | non-empty model name | Model for transcript-analyzer agent threads (one per transcript). | deepseek-flash |
 | organizer_model | — | DREAMING_ORGANIZER_MODEL | string | deepseek-flash | non-empty model name | Model for the single memory-organizer thread run after all analyzers. | deepseek-flash |
+| node_bin | — | DREAMING_NODE_BIN | string | — (auto-detect) | existing Node.js (v22+) executable path or command name; unset = auto-detect | Node.js (v22 or newer) executable used to run workflow scripts in the sandbox. When unset, the engine looks for node on PATH, then common install locations. | /opt/homebrew/bin/node |
 | max_concurrency | --max-concurrency | DREAMING_MAX_CONCURRENCY | integer | 64 | 1–64 | Maximum number of agent threads running at the same time in the workflow engine; extra step.agent calls queue until a slot frees. | 8 |
 | group_size | --group-size | DREAMING_GROUP_SIZE | integer | 20 | 1–500 | Group size written into the work request sent to the lead ("groups of about N"); the lead shapes the workflow script around it. | 5 |
 | run_timeout_minutes | --run-timeout-minutes | DREAMING_RUN_TIMEOUT_MINUTES | integer | 180 | 1–1440 | Timeout in minutes for one workflow run; on timeout the sandbox process is terminated and queued or running threads are cancelled. | 180 |
@@ -54,6 +55,12 @@ left at its default. This page is the full reference; a test
 - **thinking**: `enabled` (default) sends `thinking: {"type": "enabled"}` with each
   request and returns the model's `reasoning_content` verbatim in the assistant history
   alongside tool calls. `disabled` sends `thinking: {"type": "disabled"}` and reduces cost.
+- **node_bin**: Node.js (v22 or newer) executable used to run workflow scripts in the
+  sandbox. Unset (the default) auto-detects: a configured value is used first, then
+  `node` on `PATH`, then common install locations (`/opt/homebrew/bin/node`,
+  `/usr/local/bin/node`, `/usr/bin/node`). A configured but missing binary is a clear
+  startup error. It is read like every other option (environment or project `.env`;
+  there is no CLI flag), and it is listed in the effective configuration of every run.
 - **max_concurrency**: controls how many agent threads run at once inside a workflow run
   (DeepSeek's own concurrency limits are far higher: 2500 for flash, 500 for pro). Threads
   beyond the limit queue; the run report records the maximum concurrency actually
@@ -93,6 +100,14 @@ DREAMING_ORGANIZER_MODEL=deepseek-flash python run_dream.py
 python run_dream.py --thinking disabled
 # or in .env:
 # DREAMING_THINKING=disabled
+```
+
+### Use a specific Node.js binary for the workflow sandbox
+
+```bash
+DREAMING_NODE_BIN=/opt/homebrew/bin/node python run_dream.py
+# or in .env:
+# DREAMING_NODE_BIN=/opt/homebrew/bin/node
 ```
 
 ### Run transcripts in groups of 5
@@ -137,6 +152,7 @@ DEEPSEEK_API_KEY=your-deepseek-api-key
 # DREAMING_MAX_CONCURRENCY=64
 # DREAMING_GROUP_SIZE=20
 # DREAMING_THINKING=enabled
+# DREAMING_NODE_BIN=/opt/homebrew/bin/node
 ```
 
 ## Exit codes

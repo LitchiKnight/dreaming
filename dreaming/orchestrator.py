@@ -474,7 +474,7 @@ class Orchestrator:
             max_concurrency=config.max_concurrency,
             timeout_s=config.run_timeout_s,
             registered_agents=REGISTERED_AGENTS,
-            node_bin=self._node_bin,
+            node_bin=self._node_bin if self._node_bin is not None else config.node_bin,
             bridge_path=self._bridge_path,
             usage_provider=getattr(ledger, "thread_usage", None),
             ledger=ledger,

@@ -14,7 +14,9 @@
 - **Python ≥ 3.11**（本机在 3.14.6 验证）
 - **Node.js ≥ 22**（本机在 v26.4.0 验证）—— 用于在受限沙箱里执行 lead 写的 JavaScript workflow 脚本。
   引擎使用 `node --permission --allow-fs-read=<bridge> --disallow-code-generation-from-strings --max-old-space-size=128`
-  以及 `vm` 上下文（禁用字符串/WASM 代码生成）。启动时会检查 `node` 版本；也可用环境变量 `DREAMING_NODE_BIN` 指定路径。
+  以及 `vm` 上下文（禁用字符串/WASM 代码生成）。启动时会检查 `node` 版本；也可通过统一配置项 `DREAMING_NODE_BIN`
+  （环境变量或 `.env`，见 [docs/configuration.md](docs/configuration.md)）指定 Node 可执行文件路径；未设置时自动探测
+  `PATH` 上的 `node` 及常见安装路径。
 - 不需要 Docker（也不提供 Dockerfile；本机直接运行即可）。若要在容器中运行，需要同时提供 Python ≥3.11 与 Node.js ≥22。
 - 已安装的 Python 包：`openai>=2.0,<3`；测试需要 `pytest`。
 

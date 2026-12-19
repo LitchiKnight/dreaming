@@ -1,9 +1,11 @@
 import time
+from pathlib import Path
 
 import pytest
 
 from dreaming.agents import ThreadOutcome
 from dreaming.engine import WorkflowEngine
+from dreaming.script_sandbox import SandboxError, resolve_node_bin
 from helpers import FakeThreadRunner
 
 
@@ -184,3 +186,36 @@ def test_missing_node_binary_is_reported_cleanly():
     assert res.ok is False
     assert res.started is False
     assert "Node.js" in (res.error or "")
+
+
+def test_resolve_node_bin_ignores_environment_variable(monkeypatch):
+    real = resolve_node_bin()
+    assert real and Path(real).exists()
+    monkeypatch.setenv("DREAMING_NODE_BIN", "/nonexistent/should-not-be-read/node")
+    # script_sandbox must not read os.environ itself; only the unified config value counts
+    assert resolve_node_bin() == real
+    # a configured command name is resolved via PATH as well
+    assert resolve_node_bin("node") == real
+    with pytest.raises(SandboxError) as info:
+        resolve_node_bin("/nonexistent/explicit/node")
+    assert "DREAMING_NODE_BIN" in str(info.value)
+
+
+def test_configured_node_bin_is_actually_used(tmp_path):
+    real = resolve_node_bin()
+    wrapper = tmp_path / "configured-node"
+    marker = tmp_path / "node-invocation.txt"
+    wrapper.write_text(
+        f'#!/bin/sh\nif [ "$1" != "--version" ]; then printf "%s\\n" "$@" > "{marker}"; fi\nexec "{real}" "$@"\n',
+        encoding="utf-8",
+    )
+    wrapper.chmod(0o755)
+    eng = WorkflowEngine(thread_runner=FakeThreadRunner(), timeout_s=10, node_bin=str(wrapper))
+    res = eng.run("return { ok: 1 };")
+    assert res.ok, res.error
+    assert res.result == {"ok": 1}
+    assert marker.exists()
+    args = marker.read_text(encoding="utf-8").splitlines()
+    assert "--permission" in args
+    assert "--allow-fs-read=" in "\n".join(args)
+    assert "--disallow-code-generation-from-strings" in args

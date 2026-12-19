@@ -120,7 +120,11 @@ left at its default. This page is the full reference; a test
   run captures `write`/`edit`/`create` operations and placeholder `delete`s plus a
   `baseline` snapshot when the memory directory already had files; every `versions`
   command and the end of every run prune versions older than `version_retention_days`
-  (default 30) and unreferenced blobs.
+  (default 30) and unreferenced blobs. Before pruning, a `checkpoint` snapshot
+  (`action: checkpoint`, `reason: retention-checkpoint`) is recorded at the retention
+  boundary with the file state produced by the expired records, so surviving versions
+  reconstruct the same state and `show`/`diff`/`restore` never lose untouched files;
+  blobs referenced by the checkpoint are kept while truly orphaned blobs are removed.
 - **Offline commands**: `context`, `versions *`, `export`, `estimate` and
   `nightly --dry-run` do not require `DEEPSEEK_API_KEY`, make no network requests and
   call no LLM. `run`, `reader` and non-dry-run `nightly` still require the key (exit 2).

@@ -42,7 +42,7 @@ EXIT_FAILURE = 1
 EXIT_CONFIG = 2
 EXIT_INPUT = 3
 
-SNAPSHOT_ACTIONS = {"baseline", "pre-restore", "restore", "redact"}
+SNAPSHOT_ACTIONS = {"baseline", "pre-restore", "restore", "redact", "checkpoint"}
 FILE_ACTIONS = {"create", "write", "edit", "delete"}
 
 _LOCKS_GUARD = threading.Lock()
@@ -417,23 +417,44 @@ class VersionStore:
             raise VersionError(f"Missing or unreadable version blob {sha}: {exc}") from exc
 
     @staticmethod
+    def _apply_record(state: dict[str, str], rec: dict[str, Any]) -> dict[str, str]:
+        """Apply one version record to a state map (snapshots replace it outright)."""
+        if rec.get("kind") == "snapshot" or "files" in rec:
+            return dict(rec.get("files") or {})
+        path = rec.get("path")
+        if path:
+            if rec.get("action") == "delete" or rec.get("after") is None:
+                state.pop(path, None)
+            else:
+                state[path] = rec["after"]
+        return state
+
+    @staticmethod
     def state_at(records: list[dict[str, Any]], index: int) -> dict[str, str]:
         """Full file map (rel path -> blob sha) represented by ``records[index]``."""
         state: dict[str, str] = {}
         if index < 0:
             return state
         for rec in records[: index + 1]:
-            if rec.get("kind") == "snapshot" or "files" in rec:
-                state = dict(rec.get("files") or {})
-            else:
-                path = rec.get("path")
-                if not path:
-                    continue
-                if rec.get("action") == "delete" or rec.get("after") is None:
-                    state.pop(path, None)
-                else:
-                    state[path] = rec["after"]
+            state = VersionStore._apply_record(state, rec)
         return state
+
+    def _checkpoint_id_locked(
+        self, base_ts: datetime, used_ids: set[str], all_ids: set[str]
+    ) -> str:
+        """Allocate a sortable checkpoint id at/before ``base_ts`` that collides with nothing."""
+        id_ts = _as_utc(base_ts)
+        for _ in range(1_000_000):
+            prefix = (
+                f"v-{id_ts.strftime('%Y%m%dT%H%M%S')}{id_ts.microsecond:06d}Z-"
+            )
+            if not any(rid.startswith(prefix) for rid in all_ids):
+                for seq in range(1, 10_000):
+                    candidate = f"{prefix}{seq:04d}"
+                    if candidate not in used_ids:
+                        return candidate
+            id_ts = id_ts - timedelta(microseconds=1)
+        raise VersionError("Could not allocate a checkpoint version id.")
 
     def state_texts(self, state: dict[str, str]) -> dict[str, str]:
         return {rel: self.read_blob(sha) for rel, sha in state.items()}
@@ -443,7 +464,17 @@ class VersionStore:
     def prune_expired(
         self, *, now: datetime | None = None, retention_days: int | None = None
     ) -> dict[str, Any]:
-        """Drop version records older than the retention window and unreferenced blobs."""
+        """Drop version records older than the retention window and unreferenced blobs.
+
+        Before removing expired records, a ``checkpoint`` snapshot (action
+        ``checkpoint``, reason ``retention-checkpoint``) is recorded at the retention
+        boundary whenever the state left behind is non-empty. It captures the state
+        produced by the expired records so that every surviving version keeps the exact
+        same ``state_at`` result (show/diff/restore never lose files that existed at the
+        boundary but were not modified in the retained window). Blobs referenced by the
+        checkpoint or any surviving record are kept; only truly unreferenced blobs are
+        deleted. The current memory directory is never touched.
+        """
         now_dt = _as_utc(now) if now is not None else _as_utc(self._now())
         days = self.retention_days if retention_days is None else int(retention_days)
         cutoff = now_dt - timedelta(days=days)
@@ -454,28 +485,76 @@ class VersionStore:
             if not self.root.exists() or not self.versions_file.exists():
                 return result
             records = self._read_records_locked()
-            kept: list[dict[str, Any]] = []
-            pruned = 0
+            if not records:
+                return result
+            ts_values: list[datetime | None] = []
+            expired_flags: list[bool] = []
             for rec in records:
                 ts_raw = rec.get("ts")
                 try:
                     ts = parse_iso_utc(ts_raw) if isinstance(ts_raw, str) else None
                 except (ValueError, TypeError):
                     ts = None
-                if ts is not None and ts < cutoff:
-                    pruned += 1
-                else:
-                    kept.append(rec)
-            result["kept_versions"] = len(kept)
+                ts_values.append(ts)
+                expired_flags.append(ts is not None and ts < cutoff)
+            pruned = sum(1 for flag in expired_flags if flag)
+            result["kept_versions"] = len(records) - pruned
             if pruned == 0:
                 return result
+
+            all_ids = {str(rec.get("id", "")) for rec in records if rec.get("id")}
+            used_ids: set[str] = set()
+            new_records: list[dict[str, Any]] = []
+            checkpoint_ids: list[str] = []
+            old_state: dict[str, str] = {}
+            pending_removed = False
+
+            def make_checkpoint(state: dict[str, str], base_ts: datetime) -> dict[str, Any]:
+                # The checkpoint is anchored at the boundary of the next surviving
+                # record (so it expires together with that record, never churning on
+                # the next prune); its id is allocated just before that record's id.
+                cp_id = self._checkpoint_id_locked(base_ts, used_ids, all_ids | used_ids)
+                used_ids.add(cp_id)
+                checkpoint_ids.append(cp_id)
+                return {
+                    "kind": "snapshot",
+                    "id": cp_id,
+                    "ts": iso_utc(base_ts),
+                    "run_id": "",
+                    "agent": "versions",
+                    "action": "checkpoint",
+                    "reason": "retention-checkpoint",
+                    "files": dict(state),
+                }
+
+            for rec, expired, rec_ts in zip(records, expired_flags, ts_values):
+                if expired:
+                    old_state = VersionStore._apply_record(old_state, rec)
+                    pending_removed = True
+                    continue
+                if pending_removed:
+                    # Removed records precede this surviving record: freeze their net
+                    # result as a checkpoint so replaying from here is unchanged.
+                    if old_state:
+                        new_records.append(
+                            make_checkpoint(old_state, rec_ts if rec_ts is not None else cutoff)
+                        )
+                    pending_removed = False
+                old_state = VersionStore._apply_record(old_state, rec)
+                new_records.append(rec)
+            if pending_removed and old_state:
+                # Expired records formed a suffix (or all records expired): anchor the
+                # checkpoint now so future writes build on it and it is not re-pruned
+                # on the next command.
+                new_records.append(make_checkpoint(old_state, now_dt))
+
             text = "".join(
                 json.dumps(rec, ensure_ascii=False, separators=(",", ":")) + "\n"
-                for rec in kept
+                for rec in new_records
             )
             atomic_write_text(self.versions_file, text, mode=0o600)
             referenced: set[str] = set()
-            for rec in kept:
+            for rec in new_records:
                 for key in ("before", "after"):
                     value = rec.get(key)
                     if isinstance(value, str):
@@ -505,8 +584,9 @@ class VersionStore:
                     "action": "prune",
                     "pruned_versions": pruned,
                     "pruned_blobs": pruned_blobs,
-                    "kept_versions": len(kept),
+                    "kept_versions": len(records) - pruned,
                     "retention_days": days,
+                    "checkpoint_ids": checkpoint_ids,
                 }
             )
             return result
@@ -660,6 +740,8 @@ def show_version(
     print(f"Version: {rid}", file=out)
     print(f"Time: {rec.get('ts', '')}", file=out)
     print(f"Action: {rec.get('action', '')}", file=out)
+    if rec.get("action") == "checkpoint":
+        print("Checkpoint: retention boundary snapshot state", file=out)
     print(f"Agent: {rec.get('agent', '')}", file=out)
     if rec.get("run_id"):
         print(f"Run: {rec.get('run_id')}", file=out)

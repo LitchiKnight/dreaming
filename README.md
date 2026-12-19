@@ -99,7 +99,7 @@ DREAMING_ORGANIZER_MODEL=deepseek-flash python3 run_dream.py --thinking disabled
 ```bash
 # 生成可注入的上下文文本（离线，不需要 DEEPSEEK_API_KEY、不联网）
 python3 run_dream.py context > memory_context.txt
-python3 run_dream.py context --max-chars 2048 --out /tmp/memory_context.txt   # --out 文件 0600
+python3 run_dream.py context --max-chars 2048 --out /tmp/memory_context.txt  # --out 文件 0600
 ```
 
 把输出放进消费方 agent 的 system prompt / `CLAUDE.md` / instructions；让消费方**只读**挂载 `memory_store/`，
@@ -108,8 +108,9 @@ python3 run_dream.py context --max-chars 2048 --out /tmp/memory_context.txt   # 
 ```bash
 # 只读会话：DeepSeek + 仅 read/glob/grep 工具（只允许 memory 目录内，无 write/edit/shell/网络）
 python3 run_dream.py reader --question 'tidewick 的测试怎么跑？'
-python3 run_dream.py reader --question '...' --reader-model deepseek-flash --reader-max-turns 12   --inject-max-chars 4096      # 默认把 context 文本注入 system prompt 的 "## Memory index (injected)" 段
-python3 run_dream.py reader --question '...' --no-inject   # 不注入，模型自己用工具读 _index.md
+python3 run_dream.py reader --question '...' --reader-model deepseek-flash \
+  --reader-max-turns 12 --inject-max-chars 4096  # 默认把 context 文本注入 system prompt 的 "## Memory index (injected)" 段
+python3 run_dream.py reader --question '...' --no-inject  # 不注入，模型自己用工具读 _index.md
 ```
 
 `reader` 只暴露 `read`、`glob`、`grep` 三个只读工具，路径沙箱仅限记忆目录（`../`、目录外绝对路径、symlink 逃逸都会被拒绝
@@ -189,7 +190,10 @@ python3 run_dream.py export --from claude-code --source path/to/session.jsonl --
 版本库默认在 `memory_versions/`（`--versions-dir` / `DREAMING_VERSIONS_DIR`，已 gitignore），布局：
 `objects/<sha256>` 内容寻址去重 blob、`versions.jsonl` 追加记录/快照、`audit.jsonl`（只有时间与计数，绝不含 secret）、`lock`
 （进程内锁 + 跨进程文件锁）。默认保留 30 天（`--version-retention-days`，1–3650）；每次 run 结束及每次 `versions` 命令
-清理过期版本与不再引用的 blob，不触碰当前记忆目录；`report.json` 的 `versions` 段与终端摘要记录本次捕获/清理情况。
+清理过期版本与不再引用的 blob，不触碰当前记忆目录；清理过期记录前会在保留边界自动生成一条 `checkpoint` 快照
+（`action: checkpoint`、`reason: retention-checkpoint`），保存边界时存在的记忆文件状态并被 `list`/`show`/`diff`/`restore`
+一致处理，确保保留窗口内的版本不会因旧 `baseline`/旧操作被剪掉而丢失未改动文件或误删记忆文件；`report.json` 的
+`versions` 段与终端摘要记录本次捕获/清理情况。
 
 ```bash
 python3 run_dream.py versions list [--limit 20] [--file PATH] [--json]      # 时间倒序

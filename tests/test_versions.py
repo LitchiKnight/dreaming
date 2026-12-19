@@ -514,41 +514,63 @@ def test_retention_pruning_removes_old_versions_and_orphan_blobs(tmp_path):
     recent_time = BASE_TIME - timedelta(days=1)
     vstore = make_store(tmp_path, mem, clock=Clock(recent_time))
     r1 = vstore.capture_change(rel_path="old.md", action="create", before_text=None, after_text="OLD-ONLY\n", now=old_time, agent="a")
-    r2 = vstore.capture_change(rel_path="shared.md", action="create", before_text=None, after_text="SHARED\n", now=old_time + timedelta(seconds=1), agent="a")
+    r2a = vstore.capture_change(rel_path="shared.md", action="create", before_text=None, after_text="TEMP\n", now=old_time + timedelta(seconds=1), agent="a")
+    r2b = vstore.capture_change(rel_path="shared.md", action="edit", before_text="TEMP\n", after_text="SHARED\n", now=old_time + timedelta(seconds=2), agent="a")
     r3 = vstore.capture_change(rel_path="shared.md", action="edit", before_text="SHARED\n", after_text="SHARED-NEW\n", now=recent_time, agent="a")
     r4 = vstore.capture_change(rel_path="recent.md", action="create", before_text=None, after_text="RECENT\n", now=recent_time + timedelta(seconds=1), agent="a")
     old_only_sha = r1["after"]
-    assert (tmp_path / "memory_versions" / "objects" / old_only_sha).exists()
+    orphan_sha = r2a["after"]  # TEMP: only in expired create/edit, absent from boundary state
+    assert orphan_sha == r2b["before"] and orphan_sha != r2b["after"]
+    for sha in (old_only_sha, orphan_sha, r2b["after"], r3["after"], r4["after"]):
+        assert (tmp_path / "memory_versions" / "objects" / sha).exists()
 
     result = vstore.prune_expired(now=BASE_TIME, retention_days=30)
-    assert result["pruned_versions"] == 2
-    assert result["pruned_blobs"] == 1  # only the OLD-ONLY blob is unreferenced
+    assert result["pruned_versions"] == 3
+    assert result["pruned_blobs"] == 1  # only the TEMP blob is truly unreferenced
     assert result["kept_versions"] == 2
     remaining = vstore.read_records()
-    assert [r["id"] for r in remaining] == [r3["id"], r4["id"]]
-    # old-only blob deleted; shared old blob (still referenced as r3.before) kept
+    assert remaining[0]["action"] == "checkpoint"
+    cp = remaining[0]
+    assert cp["kind"] == "snapshot" and cp["reason"] == "retention-checkpoint"
+    # anchored at the first surviving record so the next prune does not churn it
+    assert cp["ts"] == "2026-12-18T12:00:00Z"
+    assert cp["files"] == {"old.md": old_only_sha, "shared.md": r2b["after"]}
+    assert [r["id"] for r in remaining[1:]] == [r3["id"], r4["id"]]
+    assert cp["id"] < r3["id"] and cp["id"] < r4["id"]
+    # objects: boundary blobs (OLD-ONLY, SHARED) kept via checkpoint; orphan TEMP deleted
     objects = {p.name for p in (tmp_path / "memory_versions" / "objects").iterdir()}
-    assert old_only_sha not in objects
+    assert old_only_sha in objects and r2b["after"] in objects
+    assert orphan_sha not in objects
     assert r3["before"] in objects and r3["after"] in objects and r4["after"] in objects
     audit = [json.loads(line) for line in (tmp_path / "memory_versions" / "audit.jsonl").read_text().splitlines() if line.strip()]
-    assert any(a.get("event") == "prune" and a["pruned_versions"] == 2 and a["pruned_blobs"] == 1 for a in audit)
+    assert any(
+        a.get("event") == "prune"
+        and a["pruned_versions"] == 3
+        and a["pruned_blobs"] == 1
+        and a.get("checkpoint_ids") == [cp["id"]]
+        for a in audit
+    )
     # current memory directory untouched
     assert current_file.read_text() == "KEEP-NOW\n"
     assert current_file.stat().st_mtime_ns == mtime_before
 
     # default retention is 30 days
     assert VersionStore(tmp_path / "vdefault").retention_days == 30
-    # versions list command prunes old records (real clock)
+    # versions list command prunes old records (real clock), keeping boundary state
     vdir2 = tmp_path / "vcmd"
     real_now = datetime.now(UTC)
     v2 = VersionStore(vdir2, memory_dir=mem)
     v2.capture_change(rel_path="old.md", action="create", before_text=None, after_text="OLD\n", now=real_now - timedelta(days=45))
-    v2.capture_change(rel_path="new.md", action="create", before_text=None, after_text="NEW\n", now=real_now)
+    new_rec = v2.capture_change(rel_path="new.md", action="create", before_text=None, after_text="NEW\n", now=real_now)
     out = io.StringIO()
     ns = cli.build_versions_parser().parse_args(["list", "--versions-dir", str(vdir2), "--memory-dir", str(mem)])
     cfg = make_config(tmp_path, versions_dir=vdir2, memory_dir=mem)
     assert run_versions(ns, cfg, out=out, err=io.StringIO()) == 0
-    assert len(v2.read_records()) == 1 and v2.read_records()[0]["path"] == "new.md"
+    recs2 = v2.read_records()
+    assert [r["action"] for r in recs2] == ["checkpoint", "create"]
+    assert recs2[1]["path"] == "new.md"
+    assert set(VersionStore.state_at(recs2, 1)) == {"old.md", "new.md"}
+    assert "checkpoint" in out.getvalue()
     assert "old.md" not in out.getvalue()
 
     # retention config range validation
@@ -683,3 +705,245 @@ def test_mock_llm_run_captures_every_write_and_edit(tmp_path):
     assert (rec_dir / "memory_before").is_dir()
     assert (rec_dir / "memory_after" / "topic.md").exists()
     assert "## Memory versions" in (rec_dir / "report.md").read_text()
+
+
+
+def test_retention_checkpoint_preserves_state_for_show_diff_restore(tmp_path, monkeypatch, capsys):
+    """V1 regression: pruning the baseline must not lose untouched memory files."""
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    transcripts = tmp_path / "t"
+    transcripts.mkdir()
+    a_old = "alpha v1\n"
+    b_old = "bravo v1\n"
+    a_new = "alpha v2\n"
+    (mem / "a.md").write_text(a_old, encoding="utf-8")
+    (mem / "b.md").write_text(b_old, encoding="utf-8")
+    old_time = BASE_TIME - timedelta(days=31)
+    edit_time = BASE_TIME - timedelta(days=2)
+    clock = Clock(old_time)
+    vstore = make_store(tmp_path, mem, clock=clock)
+    baseline = vstore.ensure_baseline(mem)
+    assert baseline is not None and baseline["action"] == "baseline"
+    assert set(baseline["files"]) == {"a.md", "b.md"}
+    clock.dt = edit_time
+    store = attached_store(mem, vstore)
+    box = ToolBox(store, transcripts)
+    # edit a.md only; b.md stays untouched
+    res = box.execute(
+        "edit",
+        {"path": "a.md", "old_string": "alpha v1", "new_string": "alpha v2"},
+        context={"run_id": "run-1", "agent": "transcript-analyzer", "thread_id": "t1"},
+    )
+    assert res.startswith("Replaced 1")
+    original_records = vstore.read_records()
+    assert [r["action"] for r in original_records] == ["baseline", "edit"]
+    edit_rec = original_records[1]
+    expected_edit_state = VersionStore.state_at(original_records, 1)
+    assert set(expected_edit_state) == {"a.md", "b.md"}
+    expected_baseline_state = VersionStore.state_at(original_records, 0)
+    assert set(expected_baseline_state) == {"a.md", "b.md"}
+    assert expected_edit_state["b.md"] == expected_baseline_state["b.md"]
+
+    result = vstore.prune_expired(now=BASE_TIME, retention_days=30)
+    assert result["pruned_versions"] == 1
+    assert result["kept_versions"] == 1
+    assert result["pruned_blobs"] == 0  # boundary files + before/after all referenced
+    records = vstore.read_records()
+    assert [r["action"] for r in records] == ["checkpoint", "edit"]
+    checkpoint, retained_edit = records
+    assert checkpoint["kind"] == "snapshot"
+    assert checkpoint["reason"] == "retention-checkpoint"
+    # anchored at the first surviving record (the retained edit)
+    assert checkpoint["ts"] == "2026-12-17T12:00:00Z"
+    assert checkpoint["files"] == expected_baseline_state
+    assert retained_edit["id"] == edit_rec["id"]
+    assert checkpoint["id"] < retained_edit["id"]
+    # state reconstruction is identical to before pruning
+    assert VersionStore.state_at(records, 0) == expected_baseline_state
+    assert VersionStore.state_at(records, 1) == expected_edit_state
+    # a later prune (time advanced, nothing else expired) must not churn the checkpoint
+    later = vstore.prune_expired(now=BASE_TIME + timedelta(minutes=5), retention_days=30)
+    assert later == {"pruned_versions": 0, "pruned_blobs": 0, "kept_versions": 2}
+    assert vstore.read_records() == records
+
+    # list shows the checkpoint record clearly
+    out = io.StringIO()
+    list_versions(vstore, out=out)
+    listing = out.getvalue()
+    assert checkpoint["id"] in listing and "checkpoint" in listing
+    assert "retention-checkpoint" in listing
+    # show: checkpoint details + retained edit diff still correct
+    out = io.StringIO()
+    assert show_version(vstore, checkpoint["id"], out=out) == 0
+    shown_cp = out.getvalue()
+    assert "Action: checkpoint" in shown_cp and "Checkpoint:" in shown_cp
+    assert "Reason: retention-checkpoint" in shown_cp
+    assert "Files: 2" in shown_cp and "added b.md" in shown_cp
+    out = io.StringIO()
+    assert show_version(vstore, retained_edit["id"], out=out) == 0
+    shown_edit = out.getvalue()
+    assert "Action: edit" in shown_edit and "Path: a.md" in shown_edit
+    assert "-alpha v1" in shown_edit and "+alpha v2" in shown_edit
+    out = io.StringIO()
+    assert show_version(vstore, retained_edit["id"], file="b.md", out=out) == 0
+    assert "File: b.md" in out.getvalue() and "unchanged in this version" in out.getvalue()
+
+    # diff between checkpoint and retained edit: only a.md changed, b.md not misreported
+    out = io.StringIO()
+    assert diff_versions(vstore, checkpoint["id"], retained_edit["id"], out=out) == 0
+    diff_text = out.getvalue()
+    assert "modified a.md" in diff_text
+    assert "b.md" not in diff_text
+    # diff retained edit vs current memory: b.md is not wrongly reported as added
+    (mem / "a.md").write_text(a_new, encoding="utf-8")
+    (mem / "b.md").write_text(b_old, encoding="utf-8")
+    out = io.StringIO()
+    assert diff_versions(vstore, retained_edit["id"], out=out, memory_dir=mem) == 0
+    assert "No differences." in out.getvalue()
+
+    # restore the checkpoint itself (the boundary state) works
+    assert restore_version(vstore, checkpoint["id"], yes=True, memory_dir=mem) == 0
+    assert read_memory_tree(mem) == {"a.md": a_old, "b.md": b_old}
+    # V1 repro via CLI: corrupt the current memory (b.md missing, extra file, wrong
+    # a.md) and restore the retained edit — b.md must come back and extra files go away.
+    (mem / "a.md").write_text("wrong\n", encoding="utf-8")
+    (mem / "b.md").unlink()
+    (mem / "extra.md").write_text("extra\n", encoding="utf-8")
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    code = cli.main(
+        [
+            "versions",
+            "restore",
+            retained_edit["id"],
+            "--yes",
+            "--versions-dir",
+            str(tmp_path / "memory_versions"),
+            "--memory-dir",
+            str(mem),
+        ]
+    )
+    assert code == 0
+    assert "Restored" in capsys.readouterr().out
+    assert read_memory_tree(mem) == {"a.md": a_new, "b.md": b_old}
+
+
+def test_retention_checkpoint_multiple_boundaries_and_future_writes(tmp_path):
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    store = VersionStore(tmp_path / "versions", memory_dir=mem)
+    t0 = BASE_TIME - timedelta(days=60)
+    r_a0 = store.capture_change(rel_path="a.md", action="create", before_text=None, after_text="A0\n", now=t0)
+    r_b0 = store.capture_change(rel_path="b.md", action="create", before_text=None, after_text="B0\n", now=t0 + timedelta(seconds=1))
+    r_c0 = store.capture_change(rel_path="c.md", action="create", before_text=None, after_text="C0\n", now=t0 + timedelta(seconds=2))
+    r_a1 = store.capture_change(rel_path="a.md", action="edit", before_text="A0\n", after_text="A1\n", now=t0 + timedelta(days=10))
+    r_b1 = store.capture_change(rel_path="b.md", action="edit", before_text="B0\n", after_text="B1\n", now=t0 + timedelta(days=20))
+    r_c1 = store.capture_change(rel_path="c.md", action="edit", before_text="C0\n", after_text="C1\n", now=t0 + timedelta(days=30))
+    r_a2 = store.capture_change(rel_path="a.md", action="edit", before_text="A1\n", after_text="A2\n", now=t0 + timedelta(days=40))
+    original = store.read_records()
+    pre_states = {rec["id"]: VersionStore.state_at(original, i) for i, rec in enumerate(original)}
+
+    # first prune: cutoff = t0 + 15d -> expires 3 creates + A0->A1 edit
+    result1 = store.prune_expired(now=t0 + timedelta(days=45), retention_days=30)
+    assert result1["pruned_versions"] == 4
+    assert result1["kept_versions"] == 3
+    assert result1["pruned_blobs"] == 1  # A0 blob is no longer referenced anywhere
+    recs1 = store.read_records()
+    assert [r["action"] for r in recs1] == ["checkpoint", "edit", "edit", "edit"]
+    cp1 = recs1[0]
+    assert cp1["files"] == {
+        "a.md": r_a1["after"],
+        "b.md": r_b0["after"],
+        "c.md": r_c0["after"],
+    }
+    assert [r["id"] for r in recs1[1:]] == [r_b1["id"], r_c1["id"], r_a2["id"]]
+    assert cp1["id"] < r_b1["id"]
+    for i in range(1, len(recs1)):
+        assert VersionStore.state_at(recs1, i) == pre_states[recs1[i]["id"]]
+    objects1 = {p.name for p in (tmp_path / "versions" / "objects").iterdir()}
+    assert r_a0["after"] not in objects1  # A0 orphan pruned
+    assert {r_a1["after"], r_b0["after"], r_c0["after"], r_b1["after"], r_c1["after"], r_a2["after"]} <= objects1
+
+    pre_states2 = {rec["id"]: VersionStore.state_at(recs1, i) for i, rec in enumerate(recs1)}
+    # second prune: cutoff = t0 + 25d -> expires checkpoint1 + B0->B1 edit
+    result2 = store.prune_expired(now=t0 + timedelta(days=55), retention_days=30)
+    assert result2["pruned_versions"] == 2
+    assert result2["kept_versions"] == 2
+    assert result2["pruned_blobs"] == 1  # B0 blob expired (B1 replaces it in checkpoint2)
+    recs2 = store.read_records()
+    assert [r["action"] for r in recs2] == ["checkpoint", "edit", "edit"]
+    cp2 = recs2[0]
+    assert cp2["files"] == {
+        "a.md": r_a1["after"],
+        "b.md": r_b1["after"],
+        "c.md": r_c0["after"],
+    }
+    assert [r["id"] for r in recs2[1:]] == [r_c1["id"], r_a2["id"]]
+    for i in range(1, len(recs2)):
+        assert VersionStore.state_at(recs2, i) == pre_states2[recs2[i]["id"]]
+    objects2 = {p.name for p in (tmp_path / "versions" / "objects").iterdir()}
+    assert r_b0["after"] not in objects2
+    assert {r_a1["after"], r_b1["after"], r_c0["after"], r_c1["after"], r_a2["after"]} <= objects2
+    audit = [json.loads(line) for line in (tmp_path / "versions" / "audit.jsonl").read_text().splitlines() if line.strip()]
+    prune_entries = [a for a in audit if a.get("event") == "prune"]
+    assert len(prune_entries) == 2
+    assert prune_entries[0]["pruned_versions"] == 4 and prune_entries[1]["pruned_versions"] == 2
+
+    # third prune with nothing expired is a no-op (no extra checkpoint)
+    result3 = store.prune_expired(now=t0 + timedelta(days=55), retention_days=30)
+    assert result3 == {"pruned_versions": 0, "pruned_blobs": 0, "kept_versions": 3}
+    assert len(store.read_records()) == 3
+
+    # future writes after pruning still build on the checkpoint's untouched files
+    r_c2 = store.capture_change(rel_path="c.md", action="edit", before_text="C1\n", after_text="C2\n", now=t0 + timedelta(days=60))
+    final_records = store.read_records()
+    assert final_records[-1]["id"] == r_c2["id"]
+    assert VersionStore.state_at(final_records, len(final_records) - 1) == {
+        "a.md": r_a2["after"],
+        "b.md": r_b1["after"],
+        "c.md": r_c2["after"],
+    }
+    # restoring the retained C1 version restores all three boundary files
+    mem.mkdir(exist_ok=True)
+    (mem / "only.md").write_text("junk\n", encoding="utf-8")
+    assert restore_version(store, r_c1["id"], yes=True, memory_dir=mem) == 0
+    assert read_memory_tree(mem) == {"a.md": "A1\n", "b.md": "B1\n", "c.md": "C1\n"}
+
+
+def test_retention_all_expired_and_empty_boundary(tmp_path):
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    store = VersionStore(tmp_path / "versions", memory_dir=mem)
+    t0 = BASE_TIME - timedelta(days=50)
+    r_a0 = store.capture_change(rel_path="a.md", action="create", before_text=None, after_text="A0\n", now=t0)
+    r_b0 = store.capture_change(rel_path="b.md", action="create", before_text=None, after_text="B0\n", now=t0 + timedelta(seconds=1))
+    r_a1 = store.capture_change(rel_path="a.md", action="edit", before_text="A0\n", after_text="A1\n", now=t0 + timedelta(days=5))
+    result = store.prune_expired(now=t0 + timedelta(days=40), retention_days=30)
+    assert result["pruned_versions"] == 3
+    assert result["kept_versions"] == 0
+    assert result["pruned_blobs"] == 1  # A0 orphan; B0 is in the boundary state
+    recs = store.read_records()
+    assert len(recs) == 1 and recs[0]["action"] == "checkpoint"
+    cp = recs[0]
+    assert cp["files"] == {"a.md": r_a1["after"], "b.md": r_b0["after"]}
+    assert VersionStore.state_at(recs, 0) == cp["files"]
+    # a prune shortly after does not churn the only checkpoint
+    same = store.prune_expired(now=t0 + timedelta(days=40, minutes=5), retention_days=30)
+    assert same == {"pruned_versions": 0, "pruned_blobs": 0, "kept_versions": 1}
+    assert store.read_records() == recs
+    # a future edit still sees untouched b.md through the checkpoint
+    r_a2 = store.capture_change(rel_path="a.md", action="edit", before_text="A1\n", after_text="A2\n", now=t0 + timedelta(days=41))
+    recs2 = store.read_records()
+    assert [r["action"] for r in recs2] == ["checkpoint", "edit"]
+    assert VersionStore.state_at(recs2, 1) == {"a.md": r_a2["after"], "b.md": r_b0["after"]}
+
+    # when every expired record nets out to an empty boundary state, no checkpoint is kept
+    mem2 = tmp_path / "mem2"
+    mem2.mkdir()
+    store2 = VersionStore(tmp_path / "versions2", memory_dir=mem2)
+    store2.capture_change(rel_path="x.md", action="create", before_text=None, after_text="X\n", now=t0)
+    store2.capture_change(rel_path="x.md", action="delete", before_text="X\n", after_text=None, now=t0 + timedelta(seconds=1))
+    result2 = store2.prune_expired(now=t0 + timedelta(days=40), retention_days=30)
+    assert result2["pruned_versions"] == 2 and result2["pruned_blobs"] == 1
+    assert store2.read_records() == []
+    assert list((tmp_path / "versions2" / "objects").iterdir()) == []

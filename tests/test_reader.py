@@ -192,6 +192,8 @@ def test_reader_prints_answer_tokens_and_cost(tmp_path):
 
 
 def test_reader_max_turns_and_errors(tmp_path, monkeypatch, capsys):
+    # Ignore any real project .env so the CLI missing-key assertion is deterministic.
+    monkeypatch.setattr("dreaming.config.load_dotenv", lambda path: {})
     mem = setup_memory(tmp_path)
     cfg = cfg_for(tmp_path, mem, reader_max_turns=2)
     # two forced tool-call turns exhaust max_turns=2 -> exit 1

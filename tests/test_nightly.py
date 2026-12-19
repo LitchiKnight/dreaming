@@ -459,6 +459,8 @@ def test_dry_run_reads_only_and_corrupt_state_exits_2(tmp_path, monkeypatch, cap
 
 def test_missing_key_exits_2_for_non_dry_nightly(tmp_path, monkeypatch, capsys):
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    # Ignore any real project .env so the test never loads a live key.
+    monkeypatch.setattr("dreaming.config.load_dotenv", lambda path: {})
     transcripts = tmp_path / "transcripts"
     make_transcript(transcripts, "01-a.txt", T1 - timedelta(hours=1))
     code = cli.main(

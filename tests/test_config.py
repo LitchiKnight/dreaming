@@ -287,6 +287,7 @@ def test_subcommand_parsers_expose_their_flags_and_aliases():
 
 def test_offline_commands_do_not_require_api_key(tmp_path, monkeypatch, capsys):
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.setattr("dreaming.config.load_dotenv", lambda path: {})
     monkeypatch.delenv("DREAMING_TRANSCRIPTS", raising=False)
     mem = tmp_path / "memory"
     mem.mkdir()
@@ -323,6 +324,8 @@ def test_offline_commands_do_not_require_api_key(tmp_path, monkeypatch, capsys):
 
 def test_key_requiring_commands_exit_2_without_api_key(tmp_path, monkeypatch, capsys):
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    # Ignore any real project .env so the test never loads a live key.
+    monkeypatch.setattr("dreaming.config.load_dotenv", lambda path: {})
     transcripts = tmp_path / "transcripts"
     transcripts.mkdir()
     (transcripts / "01-a.txt").write_text("USER:\nhello\n", encoding="utf-8")
@@ -348,6 +351,7 @@ def test_key_requiring_commands_exit_2_without_api_key(tmp_path, monkeypatch, ca
 
 def test_cli_missing_key_exits_2_without_creating_outputs(tmp_path, monkeypatch, capsys):
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.setattr("dreaming.config.load_dotenv", lambda path: {})
     monkeypatch.chdir(tmp_path)
     code = cli.main(["--transcripts", str(tmp_path / "t"), "--memory-dir", str(tmp_path / "m")])
     assert code == 2

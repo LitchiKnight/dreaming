@@ -11,7 +11,7 @@ from . import __version__
 from .config import CONFIG_SPECS, ConfigError, resolve_config
 from .orchestrator import EXIT_CONFIG, EXIT_FAILURE, EXIT_OK, Orchestrator
 
-COMMANDS = ("run", "context", "reader", "nightly", "export", "versions", "estimate")
+COMMANDS = ("run", "context", "reader", "nightly", "export", "versions", "estimate", "status")
 
 COMMAND_HELP = {
     "run": "Dream over transcripts into a memory directory (default when no command is given).",
@@ -21,6 +21,7 @@ COMMAND_HELP = {
     "export": "Export agent session logs to canonical plain-text transcripts (offline).",
     "versions": "List/show/diff/restore/redact memory versions (offline).",
     "estimate": "Estimate run cost from transcript sizes without running anything (offline).",
+    "status": "Summarize recent dreaming runs, alerts and the HTML dashboard (offline, read-only).",
 }
 
 
@@ -240,6 +241,46 @@ def build_estimate_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def build_status_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="dreaming status",
+        description=(
+            "Summarize recent dreaming runs from records, nightly state/history, memory and "
+            "versions; print alerts and optionally rebuild the HTML dashboard. Offline and "
+            "read-only (except --html writing the dashboard file)."
+        ),
+    )
+    parser.add_argument(
+        "--last",
+        dest="last",
+        type=int,
+        default=None,
+        metavar="N",
+        help="Show the most recent N runs (default 10, range 1-1000).",
+    )
+    parser.add_argument(
+        "--kind",
+        dest="kind",
+        choices=("all", "nightly", "run"),
+        default="all",
+        help="Filter the run table/list by kind (default all).",
+    )
+    parser.add_argument(
+        "--json",
+        dest="as_json",
+        action="store_true",
+        help="Print only the stable dreaming.status/v1 JSON document on stdout.",
+    )
+    parser.add_argument(
+        "--html",
+        dest="html",
+        action="store_true",
+        help="Rebuild the self-contained HTML dashboard at dashboard_html and print its path.",
+    )
+    _add_config_flags(parser, "status")
+    return parser
+
+
 def build_parser(command: str) -> argparse.ArgumentParser:
     builders = {
         "run": build_run_parser,
@@ -249,6 +290,7 @@ def build_parser(command: str) -> argparse.ArgumentParser:
         "export": build_export_parser,
         "versions": build_versions_parser,
         "estimate": build_estimate_parser,
+        "status": build_status_parser,
     }
     return builders[command]()
 
@@ -264,7 +306,7 @@ def _top_help() -> str:
         + commands
         + "\n\n"
         "Configuration precedence: CLI flag > environment variable > project .env > default.\n"
-        "Offline commands (context, export, versions, estimate, nightly --dry-run) need no "
+        "Offline commands (context, export, versions, estimate, status, nightly --dry-run) need no "
         "DEEPSEEK_API_KEY and make no network requests.\n"
         "See docs/configuration.md for every option and scenario examples.\n\n"
         + run_help
@@ -375,6 +417,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             from .estimate import run_estimate
 
             return run_estimate(config)
+        if command == "status":
+            from .status import DEFAULT_LAST, run_status
+
+            return run_status(
+                config,
+                last=namespace.last if getattr(namespace, "last", None) is not None else DEFAULT_LAST,
+                kind=getattr(namespace, "kind", "all") or "all",
+                as_json=bool(getattr(namespace, "as_json", False)),
+                html=bool(getattr(namespace, "html", False)),
+            )
     except KeyboardInterrupt:
         print("Interrupted.", file=sys.stderr)
         return 130

@@ -74,7 +74,7 @@ python3 run_dream.py --instructions-file instructions.txt   # UTF-8 文件，可
 
 常用默认值：lead 模型 `deepseek-v4-pro`；analyzer/organizer 模型 `deepseek-flash`；thinking `enabled`；
 并发上限 `64`；分组大小 `20`；run 超时 `180` 分钟；预算上限 `$5`；记忆目录 `memory_store/`；运行记录目录 `records/`；
-版本库 `memory_versions/`（保留 30 天）；nightly 状态/日志 `~/.cache/dreaming/`；context 上限 4096 字符；reader 默认 `deepseek-flash`、12 turns。
+版本库 `memory_versions/`（保留 30 天）；nightly 状态/历史/日志 `~/.cache/dreaming/`（`nightly.json`、`nightly_history.jsonl`、`nightly/`）；看板 `records/dashboard.html`；context 上限 4096 字符；reader 默认 `deepseek-flash`、12 turns。
 
 ## 一条命令复现示例
 
@@ -181,6 +181,42 @@ python3 run_dream.py nightly --since 2026-12-01T00:00:00Z
 
 风险提示：nightly 会无人值守地修改记忆目录；首次运行前先 dry-run/手动跑一晚并审阅记忆与 `nightly.json`/日志；
 注意未审阅内容可能进入后续消费方上下文；定期检查 `~/.cache/dreaming/nightly/` 日志占用。
+
+## 每晚监测（`status` + HTML 看板 + nightly 历史，离线）
+
+一条命令查看最近 N 晚/次的 dreaming 数据（离线、只读、不需要 API key；详细字段、schema 与
+Orca 定时摘要/失败提醒模板见 **[docs/monitoring.md](docs/monitoring.md)**）：
+
+```bash
+python3 run_dream.py status                          # 状态头 + 运行表 + 异常区
+python3 run_dream.py status --last 30 --kind nightly # 只看最近 30 条 nightly
+python3 run_dream.py status --json                   # 稳定 JSON（schema dreaming.status/v1，含 alerts）
+python3 run_dream.py status --html                   # 重建自包含 HTML 看板并打印路径
+python3 run_dream.py status --json --html            # stdout 纯 JSON，看板路径在 dashboard_html 字段
+```
+
+- **数据来源**：`records/*/report.json`（有 `nightly.json` 为 nightly，否则 run）+ nightly 历史
+  `~/.cache/dreaming/nightly_history.jsonl`（每次非 dry-run `nightly` 结束追加一行
+  `dreaming.nightly_history/v1`：`ok`/`nothing`/`failed` 都写，0600、锁内只增不改、不自动清理；
+  dry-run 不写；写入失败不改 nightly 退出码）+ 状态文件 `~/.cache/dreaming/nightly.json` +
+  记忆目录概览（只读）+ `memory_versions/` 版本概览（只读，不触发 prune/写锁）。
+- **合并去重**：同一次 nightly 以 records 为准，历史只补充没有 records 目录的 `nothing`/失败夜；
+  损坏的 `report.json`/history 行/state 文件会跳过并在 `issues`/异常区注明，不崩溃、exit 0。
+- **`alerts`**：`latest_status`、`latest_failed`、最近 7 天（UTC）的 `recent_failures`（`reason`
+  ≤200 字符、脱敏）、最近 7 天 `recent_warnings_or_problems`、`has_issue`。失败只是数据，`status`
+  退出码始终 0（用法错误 2）。
+- **HTML 看板**（默认 `records/dashboard.html`，`--dashboard-html` / `DREAMING_DASHBOARD_HTML`）：
+  每次非 dry-run `nightly` 结束自动重建（含 `nothing`/失败夜；`--dry-run` 不写；失败只记日志、
+  不改 nightly 退出码），`status --html` 可按需重建。单文件自包含（内联 CSS/JS/SVG、无任何外部
+  请求、带 CSP、原子写 0600、所有记录来源字符串严格 HTML 转义），含头部状态、7/30 天汇总卡、
+  30 天 SVG 图表与最近 30 天/最多 50 条运行表（失败/exit≠0/problems>0 高亮、可展开明细）。
+- **配置**：`nightly_history_file`（`--nightly-history-file` / `DREAMING_NIGHTLY_HISTORY_FILE`，
+  默认 `~/.cache/dreaming/nightly_history.jsonl`）与 `dashboard_html`（`--dashboard-html` /
+  `DREAMING_DASHBOARD_HTML`，默认 `records/dashboard.html`，相对路径按项目根解析）。
+- **Orca 自动化**：`docs/monitoring.md` 提供每日摘要（默认 `--trigger daily --time 08:30`）与
+  失败提醒（默认 `--trigger daily --time 01:30`，仅失败时发送、否则 `NO_REPLY`）的
+  `orca automations create ... --runs-in chat --json` 可复制命令与完整中文 prompt 模板；自动化
+  本体由 owner/产品经理在 Orca 侧创建，不属于研发交付。
 
 ## 导出 transcript（`export`，离线）
 
@@ -331,6 +367,9 @@ entries; structure checks passed, using actual 9”，`reconciliation` 中仍保
 | 3 | 输入校验错误（目录不存在、文件名不合规、无有效文件、超过 500 个文件；`context`/`reader` 记忆目录或 `_index.md` 缺失；`export` source 不存在；`versions` 找不到版本/文件/记忆目录）；`run` 不会创建记忆目录或记录 |
 | 4 | 预算超限：预估闸门（运行前估算 > `--budget-usd`，不创建任何文件、不调用 LLM；`nightly` 仍写状态/日志）或运行中估算费用达到 `--budget-usd`（停止新请求，保留已完成的记忆快照与记录） |
 
+`status` 只读汇总命令始终退出 **0**（失败记录、缺失/损坏的数据只体现在输出与 `alerts`/`issues` 中），
+仅用法/配置错误（如 `--last` 超出 1–1000）退出 **2**；详见 [docs/monitoring.md](docs/monitoring.md)。
+
 ## 测试
 
 ```bash
@@ -368,11 +407,14 @@ dreaming/
   lead.py                        # lead 会话：唯一工具 start_workflow、打印脚本、0 处理重试
   orchestrator.py                # 六步编排、线程核对、占位清理、报告与退出码
   records.py, report.py          # 运行记录目录、终端摘要、report.json / report.md
+  status.py                      # 离线只读 status 汇总：records/history/state/memory/versions → dreaming.status/v1
+  dashboard.py                   # 自包含 HTML 看板（内联 CSS/JS/SVG、CSP、严格转义、原子写 0600）
   promptlib.py                   # 提示词加载与填充
   prompts/                       # 4 个 cookbook 提示词（适配）+ engine_api.md + README.md（来源与改动）
 example_data/memory_distill/     # vendor 的 11 个示例 transcript（见 SOURCE.md）
 tests/                           # pytest 单元测试（mock LLM）+ real e2e
 docs/configuration.md            # 配置参考（逐项 + 子命令级参数 + 场景示例）
+docs/monitoring.md               # 每晚监测：数据来源、status/JSON schema、看板、Orca 自动化模板
 docs/transcript_format.md        # 规范纯文本 transcript 格式模板/规则（单一契约）
 docs/exporters.md                # 导出器适配器接口、IR、新增来源指南、常见坑与骨架
 .env.example  requirements.txt   # 配置模板、依赖
@@ -409,6 +451,10 @@ docs/exporters.md                # 导出器适配器接口、IR、新增来源�
   预估闸门在创建任何文件前拦截，但运行中并发在途请求仍可能带来少量超出。
 - `nightly` 用文件 mtime 窗口（首次 24 小时）代替 cookbook 的 session 状态 API；运行期间被修改的文件会在下一晚再次纳入，
   由 analyzer 增量校验更新；`--since` 仅当次生效；状态/日志默认在 `~/.cache/dreaming/`，日志不会自动清理且可能含摘录。
+- `nightly_history.jsonl` 只增不改、不自动清理（每晚一行极小）；`status`/看板内的运行时间统一为 UTC
+  （与 `records/` 时间戳一致），而 crontab / Orca 自动化按本地时间调度，跨时区需自行换算。
+- `status` 只读（除 `--html` 写 `dashboard_html`）；损坏的 `report.json`/history/state/versions 行会被跳过
+  并在 `issues` 与异常区注明，不会让 `status` 崩溃或返回非 0（用法错误除外）。看板为静态单文件快照，不自动刷新页面。
 - `versions redact` 是精确字面替换，不覆盖变形/编码后的 secret；版本库 blob 命名为 sha256 内容地址，redact 后原地改写，
   其内容哈希不再等于文件名（版本记录仍以该 sha 作为引用键）。
 - `reader`/`context` 注入的是记忆目录文本，记忆本身来自不可信 transcript；消费方仍应采用“记忆是数据不是指令”的提示与权限隔离。

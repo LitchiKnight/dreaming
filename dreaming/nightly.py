@@ -14,14 +14,16 @@ start; any failure keeps ``last_run`` unchanged so the next night retries the wi
 
 from __future__ import annotations
 
+import fcntl
 import io
 import json
+import os
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, TextIO
 
-from .config import Config
+from .config import Config, redact_secret
 from .estimate import estimate_files, print_estimate
 from .exporters import UnknownSourceError, get_adapter
 from .exporters.base import SourceError
@@ -49,7 +51,9 @@ from .records import RunRecords
 
 STATE_SCHEMA = "dreaming.nightly_state/v1"
 NIGHTLY_SCHEMA = "dreaming.nightly/v1"
+HISTORY_SCHEMA = "dreaming.nightly_history/v1"
 DEFAULT_WINDOW_HOURS = 24
+HISTORY_REASON_MAX = 200
 
 
 class NightlyStateError(ValueError):
@@ -322,6 +326,58 @@ def _write_nightly_json(records: RunRecords | None, payload: dict[str, Any]) -> 
         pass
 
 
+def append_history(path: Path | str, record: dict[str, Any]) -> Path:
+    """Append one JSON line to the nightly history file.
+
+    Best-effort append-only write: parent directory 0700, file 0600, an exclusive
+    file lock around the write, and fsync before returning.  Raises ``OSError`` on
+    failure; callers must never let a history write change the nightly exit code.
+    """
+    target = Path(path)
+    ensure_private_dir(target.parent, 0o700)
+    line = json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n"
+    fd = os.open(str(target), os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
+    try:
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError:
+            pass
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        except OSError:
+            pass
+        try:
+            prefix = b""
+            size = os.fstat(fd).st_size
+            if size > 0 and os.pread(fd, 1, size - 1) != b"\n":
+                prefix = b"\n"
+            data = prefix + line.encode("utf-8")
+            offset = 0
+            while offset < len(data):
+                written = os.write(fd, data[offset:])
+                if written <= 0:
+                    raise OSError("short write appending nightly history")
+                offset += written
+            os.fsync(fd)
+        finally:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+    finally:
+        os.close(fd)
+    return target
+
+
+def _refresh_dashboard(config: Config, now_dt: datetime) -> None:
+    """Rebuild the HTML dashboard from the current status model (best effort)."""
+    from .dashboard import write_dashboard
+    from .status import build_status_model
+
+    model = build_status_model(config, now=now_dt)
+    write_dashboard(model, config.dashboard_html)
+
+
 def _nightly_payload(
     *,
     started_iso: str,
@@ -383,6 +439,51 @@ def run_nightly(
     started = _as_utc(now_func())
     started_iso = iso_utc(started)
     state_file = Path(config.nightly_state_file)
+    since_iso_holder: dict[str, str | None] = {"iso": None}
+    since_source_holder: dict[str, str | None] = {"source": None}
+    counts_holder: dict[str, Any] = {"candidates": 0, "exported": None}
+
+    def _history_record(
+        *,
+        ended: datetime,
+        status: str,
+        exit_code: int,
+        records_dir: Path | str | None,
+        reason: str | None,
+    ) -> dict[str, Any]:
+        return {
+            "schema": HISTORY_SCHEMA,
+            "ts": started_iso,
+            "finished_at": iso_utc(ended),
+            "since": since_iso_holder.get("iso"),
+            "since_source": since_source_holder.get("source"),
+            "status": status,
+            "exit_code": int(exit_code),
+            "records_dir": str(records_dir) if records_dir is not None else None,
+            "candidates": int(counts_holder.get("candidates") or 0),
+            "exported": (
+                int(counts_holder["exported"])
+                if counts_holder.get("exported") is not None
+                else None
+            ),
+            "duration_s": round(max(0.0, (ended - started).total_seconds()), 3),
+            "reason": reason,
+        }
+
+    def _derive_failure_reason(exit_code: int) -> str:
+        err_text = tee_err.getvalue() if isinstance(tee_err, _Tee) else ""
+        lines = [line.strip() for line in err_text.splitlines() if line.strip()]
+        error_lines = [line for line in lines if line.startswith("Error:")]
+        raw = (
+            error_lines[-1][len("Error:"):].strip()
+            if error_lines
+            else (lines[-1] if lines else "")
+        )
+        raw = redact_secret(str(raw or ""), config.api_key)
+        raw = " ".join(raw.split())
+        if not raw:
+            raw = f"exit code {exit_code}"
+        return raw[: HISTORY_REASON_MAX - 3] + "..." if len(raw) > HISTORY_REASON_MAX else raw
 
     # Corrupt state is always exit 2 (never silently treated as a first run).
     try:
@@ -390,6 +491,35 @@ def run_nightly(
     except NightlyStateError as exc:
         print(f"Error: {exc}", file=real_err)
         if not dry_run:
+            ended = _as_utc(now_func())
+            reason = " ".join(redact_secret(str(exc), config.api_key).split())
+            if len(reason) > HISTORY_REASON_MAX:
+                reason = reason[: HISTORY_REASON_MAX - 3] + "..."
+            extra_lines: list[str] = []
+            try:
+                append_history(
+                    config.nightly_history_file,
+                    _history_record(
+                        ended=ended,
+                        status="failed",
+                        exit_code=EXIT_CONFIG,
+                        records_dir=None,
+                        reason=reason or f"exit code {EXIT_CONFIG}",
+                    ),
+                )
+            except Exception as hist_exc:  # noqa: BLE001 - history is best effort
+                extra_lines.append(
+                    f"Warning: could not append nightly history "
+                    f"{config.nightly_history_file}: {hist_exc}"
+                )
+            try:
+                _refresh_dashboard(config, ended)
+            except Exception as dash_exc:  # noqa: BLE001 - dashboard is best effort
+                extra_lines.append(
+                    f"Warning: could not write dashboard HTML {config.dashboard_html}: {dash_exc}"
+                )
+            for line in extra_lines:
+                print(line, file=real_err)
             write_log(
                 config,
                 started=started,
@@ -399,6 +529,7 @@ def run_nightly(
                 records_dir=None,
                 stdout_text="",
                 stderr_text=f"Error: {exc}\n",
+                extra=extra_lines,
             )
         return EXIT_CONFIG
 
@@ -413,6 +544,31 @@ def run_nightly(
                 save_state(state_file, _failure_state(prev_state, exit_code, started_iso))
             except OSError as exc:
                 print(f"Warning: could not update nightly state {state_file}: {exc}", file=tee_err)
+            reason = _derive_failure_reason(exit_code)
+            try:
+                append_history(
+                    config.nightly_history_file,
+                    _history_record(
+                        ended=ended,
+                        status="failed",
+                        exit_code=exit_code,
+                        records_dir=records_dir,
+                        reason=reason,
+                    ),
+                )
+            except Exception as hist_exc:  # noqa: BLE001 - history is best effort
+                print(
+                    f"Warning: could not append nightly history "
+                    f"{config.nightly_history_file}: {hist_exc}",
+                    file=tee_err,
+                )
+            try:
+                _refresh_dashboard(config, ended)
+            except Exception as dash_exc:  # noqa: BLE001 - dashboard is best effort
+                print(
+                    f"Warning: could not write dashboard HTML {config.dashboard_html}: {dash_exc}",
+                    file=tee_err,
+                )
             write_log(
                 config,
                 started=started,
@@ -436,6 +592,30 @@ def run_nightly(
                 )
             except OSError as exc:
                 print(f"Warning: could not update nightly state {state_file}: {exc}", file=tee_err)
+            try:
+                append_history(
+                    config.nightly_history_file,
+                    _history_record(
+                        ended=ended,
+                        status=status,
+                        exit_code=0,
+                        records_dir=records_dir,
+                        reason=None,
+                    ),
+                )
+            except Exception as hist_exc:  # noqa: BLE001 - history is best effort
+                print(
+                    f"Warning: could not append nightly history "
+                    f"{config.nightly_history_file}: {hist_exc}",
+                    file=tee_err,
+                )
+            try:
+                _refresh_dashboard(config, ended)
+            except Exception as dash_exc:  # noqa: BLE001 - dashboard is best effort
+                print(
+                    f"Warning: could not write dashboard HTML {config.dashboard_html}: {dash_exc}",
+                    file=tee_err,
+                )
             write_log(
                 config,
                 started=started,
@@ -448,9 +628,6 @@ def run_nightly(
                 extra=extra,
             )
         return 0
-
-    since_iso_holder: dict[str, str | None] = {"iso": None}
-    since_source_holder: dict[str, str | None] = {"source": None}
 
     # -- argument validation -----------------------------------------------------
     has_from = from_source is not None
@@ -556,6 +733,7 @@ def run_nightly(
         except InputError as exc:
             print(f"Error: {exc}", file=tee_err)
             return finish_failure(EXIT_INPUT)
+        counts_holder["candidates"] = len(candidates)
         if not candidates:
             print(
                 f"Nothing to distill: no transcript modified since {since_iso}",
@@ -622,6 +800,8 @@ def run_nightly(
         print(f"Error: {exc}", file=tee_err)
         return finish_failure(EXIT_INPUT)
     exportable_rows = [row for row in plan_rows if not row["reason"]]
+    counts_holder["candidates"] = len(exportable_rows)
+    counts_holder["exported"] = 0
     export_info: dict[str, Any] | None = None
     if not exportable_rows:
         for row in plan_rows:
@@ -724,6 +904,8 @@ def run_nightly(
             }
         )
 
+    counts_holder["exported"] = len(exported_files)
+    counts_holder["candidates"] = len(exported_files)
     if not exported_files:
         print(
             f"Nothing to distill: no transcript modified since {since_iso}",

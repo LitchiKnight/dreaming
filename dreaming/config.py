@@ -131,7 +131,7 @@ CONFIG_SPECS: tuple[ConfigSpec, ...] = (
             "Created if missing; updated incrementally on later runs."
         ),
         example="memory_store",
-        commands=("run", "nightly", "context", "reader", "versions"),
+        commands=("run", "nightly", "context", "reader", "versions", "status"),
     ),
     ConfigSpec(
         key="records_dir",
@@ -145,7 +145,7 @@ CONFIG_SPECS: tuple[ConfigSpec, ...] = (
             "records/<UTC timestamp>/."
         ),
         example="records",
-        commands=("run", "nightly", "versions"),
+        commands=("run", "nightly", "versions", "status"),
     ),
     ConfigSpec(
         key="lead_model",
@@ -328,7 +328,7 @@ CONFIG_SPECS: tuple[ConfigSpec, ...] = (
             "is a configuration error (exit 2)."
         ),
         example="~/.cache/dreaming/nightly.json",
-        commands=("nightly",),
+        commands=("nightly", "status"),
     ),
     ConfigSpec(
         key="nightly_log_dir",
@@ -342,7 +342,36 @@ CONFIG_SPECS: tuple[ConfigSpec, ...] = (
             "never pruned automatically; may contain transcript/memory excerpts)."
         ),
         example="~/.cache/dreaming/nightly",
-        commands=("nightly",),
+        commands=("nightly", "status"),
+    ),
+    ConfigSpec(
+        key="nightly_history_file",
+        cli="--nightly-history-file",
+        env="DREAMING_NIGHTLY_HISTORY_FILE",
+        kind="path",
+        default="~/.cache/dreaming/nightly_history.jsonl",
+        range_text="file path (append-only JSONL; written 0600, directory 0700)",
+        description=(
+            "Nightly run history (one JSON line per non-dry-run nightly, schema "
+            "dreaming.nightly_history/v1: ok/nothing/failed, window, counts, duration, "
+            "reason). Append-only, never pruned; dry-run writes nothing."
+        ),
+        example="~/.cache/dreaming/nightly_history.jsonl",
+        commands=("nightly", "status"),
+    ),
+    ConfigSpec(
+        key="dashboard_html",
+        cli="--dashboard-html",
+        env="DREAMING_DASHBOARD_HTML",
+        kind="path",
+        default="records/dashboard.html",
+        range_text="file path (relative paths resolve against the project root; written 0600, atomic)",
+        description=(
+            "Self-contained HTML monitoring dashboard rebuilt after every non-dry-run "
+            "nightly and by `status --html` (inline CSS/JS/SVG, no external resources)."
+        ),
+        example="records/dashboard.html",
+        commands=("nightly", "status"),
     ),
     ConfigSpec(
         key="versions_dir",
@@ -356,7 +385,7 @@ CONFIG_SPECS: tuple[ConfigSpec, ...] = (
             "records/snapshots, audit.jsonl and a lock file."
         ),
         example="memory_versions",
-        commands=("run", "nightly", "versions"),
+        commands=("run", "nightly", "versions", "status"),
     ),
     ConfigSpec(
         key="version_retention_days",
@@ -447,6 +476,10 @@ class Config:
     reader_max_turns: int = 12
     nightly_state_file: Path = field(default_factory=lambda: Path.home() / ".cache" / "dreaming" / "nightly.json")
     nightly_log_dir: Path = field(default_factory=lambda: Path.home() / ".cache" / "dreaming" / "nightly")
+    nightly_history_file: Path = field(
+        default_factory=lambda: Path.home() / ".cache" / "dreaming" / "nightly_history.jsonl"
+    )
+    dashboard_html: Path = field(default_factory=lambda: PROJECT_ROOT / "records" / "dashboard.html")
     versions_dir: Path = field(default_factory=lambda: PROJECT_ROOT / "memory_versions")
     version_retention_days: int = 30
     node_bin: str | None = None
@@ -783,6 +816,8 @@ def resolve_config(
         reader_max_turns=values["reader_max_turns"],
         nightly_state_file=values["nightly_state_file"],
         nightly_log_dir=values["nightly_log_dir"],
+        nightly_history_file=values["nightly_history_file"],
+        dashboard_html=values["dashboard_html"],
         versions_dir=values["versions_dir"],
         version_retention_days=values["version_retention_days"],
         node_bin=values.get("node_bin"),

@@ -47,6 +47,8 @@ left at its default. This page is the full reference; a test
 | reader_max_turns | --reader-max-turns | DREAMING_READER_MAX_TURNS | integer | 12 | 1–100 | Maximum model turns for the `reader` session (CLI alias: --max-turns); when the reader has not answered by then it fails with exit code 1. | 12 |
 | nightly_state_file | --nightly-state-file | DREAMING_NIGHTLY_STATE_FILE | path | ~/.cache/dreaming/nightly.json | file path (written 0600, atomic) | State file for `nightly`: remembers the last successful run start (window since), status and exit code. Created on first non-dry run; a corrupt file is a configuration error (exit 2). | ~/.cache/dreaming/nightly.json |
 | nightly_log_dir | --nightly-log-dir | DREAMING_NIGHTLY_LOG_DIR | path | ~/.cache/dreaming/nightly | directory path (created 0700; log files 0600) | Directory for `nightly` run logs (one <UTC timestamp>.log per non-dry run, never pruned automatically; may contain transcript/memory excerpts). | ~/.cache/dreaming/nightly |
+| nightly_history_file | --nightly-history-file | DREAMING_NIGHTLY_HISTORY_FILE | path | ~/.cache/dreaming/nightly_history.jsonl | file path (append-only JSONL; written 0600, directory 0700) | Nightly run history (one JSON line per non-dry-run nightly, schema dreaming.nightly_history/v1: ok/nothing/failed, window, counts, duration, reason). Append-only, never pruned; dry-run writes nothing. | ~/.cache/dreaming/nightly_history.jsonl |
+| dashboard_html | --dashboard-html | DREAMING_DASHBOARD_HTML | path | records/dashboard.html | file path (relative paths resolve against the project root; written 0600, atomic) | Self-contained HTML monitoring dashboard rebuilt after every non-dry-run nightly and by `status --html` (inline CSS/JS/SVG, no external resources). | records/dashboard.html |
 | versions_dir | --versions-dir | DREAMING_VERSIONS_DIR | path | memory_versions | directory path (relative paths resolve against the project root; git-ignored) | Memory version store directory: content-addressed blobs, versions.jsonl records/snapshots, audit.jsonl and a lock file. | memory_versions |
 | version_retention_days | --version-retention-days | DREAMING_VERSION_RETENTION_DAYS | integer | 30 | 1–3650 | Days to keep memory versions; older version records and unreferenced blobs are pruned at the end of every run and on every `versions` command. | 30 |
 | instructions | --instructions | DREAMING_INSTRUCTIONS | string | — (unset) | ≤ 4,000 characters after trimming; blank = unset | Optional memory-owner run preferences (what to keep or emphasize and how to organize memory). Injected only into the analyzer and organizer system prompts; does not override the safety and quality rules. Surrounding whitespace is trimmed; cannot be combined with non-empty instructions_file. | This memory helps an assistant work with one person. Organize it around that person's goals, preferences and standing requests. |
@@ -141,6 +143,22 @@ left at its default. This page is the full reference; a test
 - **nightly_log_dir**: one `<UTC timestamp>.log` per non-dry-run `nightly` call, mode 0600
   in a 0700 directory (window, redacted effective config, stdout/stderr, exit code, records
   directory). Logs are not pruned automatically and may contain transcript/memory excerpts.
+- **nightly_history_file**: append-only JSONL (schema `dreaming.nightly_history/v1`, one
+  compact JSON line per non-dry-run `nightly` call, written 0600 inside a 0700 directory,
+  append under a file lock, never rewritten or pruned). Every non-dry-run outcome is
+  recorded: `ok`, `nothing` and `failed` (including budget/run/input errors and a corrupt
+  state file). `--dry-run` writes nothing. A history write failure is logged and never
+  changes the `nightly` exit code. `status` reads it to show `nothing` / failed nights that
+  have no records directory. The file grows by one small line per night and is not pruned
+  automatically. See [monitoring.md](monitoring.md).
+- **dashboard_html**: single self-contained HTML monitoring dashboard (inline CSS, small
+  inline JS for expand/collapse, inline SVG charts; no external requests; CSP meta tag;
+  all record-derived strings HTML-escaped). Rebuilt atomically (0600) after every
+  non-dry-run `nightly` call — including `nothing` and failed nights — and on
+  `status --html`. A creation failure is logged/warned and never changes the `nightly`
+  exit code. Relative paths resolve against the project root, so the default
+  `records/dashboard.html` lands next to the run records (git-ignored). See
+  [monitoring.md](monitoring.md).
 - **versions_dir / version_retention_days**: memory version store (git-ignored). Every
   run captures `write`/`edit`/`create` operations and placeholder `delete`s plus a
   `baseline` snapshot when the memory directory already had files; every `versions`
@@ -150,15 +168,20 @@ left at its default. This page is the full reference; a test
   boundary with the file state produced by the expired records, so surviving versions
   reconstruct the same state and `show`/`diff`/`restore` never lose untouched files;
   blobs referenced by the checkpoint are kept while truly orphaned blobs are removed.
-- **Offline commands**: `context`, `versions *`, `export`, `estimate` and
+- **Offline commands**: `context`, `versions *`, `export`, `estimate`, `status` and
   `nightly --dry-run` do not require `DEEPSEEK_API_KEY`, make no network requests and
   call no LLM. `run`, `reader` and non-dry-run `nightly` still require the key (exit 2).
+  `status` is read-only except that `--html` writes the dashboard file.
 - **CLI flags per command**: the table above lists the primary CLI flags. `run` and
   `nightly` accept `--base-url`, `--transcripts`, `--memory-dir`, `--records-dir`,
   `--max-concurrency`, `--group-size`, `--run-timeout-minutes`, `--budget-usd`,
   `--thinking`, `--instructions`, `--instructions-file`, `--versions-dir`,
   `--version-retention-days`; `nightly` also accepts
-  `--nightly-state-file`, `--nightly-log-dir`; `estimate` accepts `--transcripts` and
+  `--nightly-state-file`, `--nightly-log-dir`, `--nightly-history-file`,
+  `--dashboard-html`; `status` accepts `--records-dir`, `--memory-dir`, `--versions-dir`,
+  `--nightly-state-file`, `--nightly-log-dir`, `--nightly-history-file`,
+  `--dashboard-html` plus its own `--last`, `--kind`, `--json`, `--html` (see the next
+  table); `estimate` accepts `--transcripts` and
   `--budget-usd`; `context` accepts `--memory-dir`, `--max-chars`; `reader` accepts
   `--base-url`, `--memory-dir`, `--budget-usd`, `--thinking`, `--reader-model`,
   `--reader-max-turns`, `--inject-max-chars`; `versions` accepts `--versions-dir`,
@@ -200,6 +223,10 @@ variables or `.env` entries):
 | `versions redact` | `--replacement TEXT` | Replacement text (default `[REDACTED]`). |
 | `versions redact` | `--include-records` | Also redact `records/*/memory_before` and `memory_after` snapshot copies. |
 | `estimate` | (run input/budget options) | Accepts `--transcripts`, `--budget-usd` and the model environment variables; no side effects. |
+| `status` | `--last N` | Number of most recent runs to show/list (default 10, range 1–1000; out of range exits 2). |
+| `status` | `--kind all\|nightly\|run` | Filter runs by kind (default `all`; `nightly` = records with `nightly.json`, `run` = other records). |
+| `status` | `--json` | Print only the stable `dreaming.status/v1` JSON document to stdout (exit 0 even when failures exist; usage errors exit 2). |
+| `status` | `--html` | Rebuild the self-contained HTML dashboard at `dashboard_html` (0600, atomic) and print its path; with `--json` stdout stays pure JSON and the path is in `dashboard_html`. |
 
 ## Scenario examples
 
@@ -319,6 +346,22 @@ python run_dream.py nightly --from claude-code --source ~/.claude/projects
 0 1 * * * cd ~/orca/projects/dreaming && python3 run_dream.py nightly >> ~/.cache/dreaming/nightly/cron.log 2>&1
 ```
 
+### View nightly status and dashboard (`status`, offline)
+
+```bash
+python run_dream.py status                          # status header + last 10 runs + alerts
+python run_dream.py status --last 30 --kind nightly # last 30 nightly entries only
+python run_dream.py status --json                   # stable dreaming.status/v1 JSON (automation)
+python run_dream.py status --html                   # rebuild records/dashboard.html
+python run_dream.py status --json --html            # pure JSON on stdout, dashboard path in JSON
+python run_dream.py status --records-dir /tmp/r --nightly-state-file /tmp/s.json \
+  --nightly-history-file /tmp/h.jsonl --memory-dir /tmp/mem --versions-dir /tmp/v \
+  --dashboard-html /tmp/dashboard.html
+```
+
+See [monitoring.md](monitoring.md) for the data sources, the `dreaming.status/v1` schema,
+dashboard security notes and Orca automation prompt templates.
+
 ### Export transcripts (`export`, offline)
 
 ```bash
@@ -361,6 +404,8 @@ DEEPSEEK_API_KEY=your-deepseek-api-key
 # DREAMING_READER_MAX_TURNS=12
 # DREAMING_NIGHTLY_STATE_FILE=~/.cache/dreaming/nightly.json
 # DREAMING_NIGHTLY_LOG_DIR=~/.cache/dreaming/nightly
+# DREAMING_NIGHTLY_HISTORY_FILE=~/.cache/dreaming/nightly_history.jsonl
+# DREAMING_DASHBOARD_HTML=records/dashboard.html
 # DREAMING_VERSIONS_DIR=memory_versions
 # DREAMING_VERSION_RETENTION_DAYS=30
 # DREAMING_INSTRUCTIONS=
@@ -376,6 +421,10 @@ DEEPSEEK_API_KEY=your-deepseek-api-key
 | 2 | Configuration error (missing API key, invalid value, out of range, bad CLI usage). |
 | 3 | Input validation error (missing transcript directory, unsafe file name, empty directory, more than 500 files; for `context`/`reader` a missing memory directory or `_index.md`; for `export` a missing source; for `versions` a missing version/file/memory directory). For `run`, no records or memory directory are created. |
 | 4 | Budget exceeded: either the pre-run estimate exceeded `--budget-usd` (nothing created, no LLM request sent; `estimate` also exits 4) or the estimated cost reached the budget during the run (no new LLM requests were sent; completed memory and snapshots are kept). |
+
+`status` is a read-only summary command: it exits **0** even when runs failed or data files are
+missing/corrupt (failures are reported in its output and in `alerts`), and exits **2** only for
+usage/configuration errors (for example `--last` outside 1–1000). See [monitoring.md](monitoring.md).
 
 ### Reconciliation warnings
 

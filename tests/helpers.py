@@ -23,6 +23,8 @@ def make_config(tmp_path: Path, **overrides: Any) -> Config:
         "transcripts": str(tmp_path / "transcripts"),
         "memory_dir": str(tmp_path / "memory_store"),
         "records_dir": str(tmp_path / "records"),
+        "nightly_history_file": str(tmp_path / "cache" / "nightly_history.jsonl"),
+        "dashboard_html": str(tmp_path / "dashboard.html"),
         "max_concurrency": "8",
         "budget_usd": "5",
     }

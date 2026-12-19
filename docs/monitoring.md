@@ -246,7 +246,7 @@ Orca 侧创建（**自动化本体的创建不在研发代码交付范围内**�
 或在 Orca 编辑器中粘贴多行模板）：
 
 ```bash
-orca automations create --bot <bot名> --name 'dreaming 每晚摘要' --trigger daily --time 08:30 --prompt '你在只读模式下工作：不要修改任何文件，不要运行 nightly 或其它会写文件的命令。运行：cd ~/orca/projects/dreaming && python3 run_dream.py status --json --last 7。根据输出里最新的一条 runs 记录（优先 kind=nightly；没有则看 alerts.latest_status）以及 alerts、summary.last_7d，向 owner 发一段简短中文摘要：1) 若 alerts.latest_failed 为 true 或 alerts.recent_failures 非空：标题醒目写「⚠️ dreaming 昨晚失败」，列出退出码、原因摘要（alerts.recent_failures[].reason 或最新运行 failure_summary）、记录目录（records_dir），并说明窗口未推进、下一晚会自动重试同一窗口。2) 否则：说明昨晚状态（ok/nothing）、处理数/失败数、耗时、tokens、预估费用 vs 实际费用、记忆 files/index 变化、versions 捕获数。3) 若最近 7 天有 warnings 或 problems（alerts.recent_warnings_or_problems 非空，或最新运行 warnings_count/problems_count > 0），再提一句。只读，不要修改任何文件。' --runs-in chat --json
+orca automations create --bot <bot名> --name 'dreaming 每晚摘要' --trigger daily --time 08:30 --prompt '你在只读模式下工作：不要修改任何文件，不要运行 nightly 或其它会写文件的命令。运行：cd ~/orca/projects/dreaming && python3 run_dream.py status --json --last 7。根据输出里最新的一条 kind=="nightly" 的 runs 记录（没有则看 nightly_state / alerts.latest_status）以及 alerts、summary.last_7d，向 owner 发一段简短中文摘要：1) 仅当 alerts.latest_failed 为 true，或最新一条 kind=="nightly" 的 runs 记录 status 为 "failed" 或 exit_code != 0 时，才走失败分支：标题醒目写「⚠️ dreaming 昨晚失败」，列出退出码、原因摘要（latest_nightly.failure_summary 或 alerts.recent_failures[].reason）、记录目录（records_dir），并说明窗口未推进、下一晚会自动重试同一窗口。2) 否则走正常分支：说明昨晚状态（ok/nothing）、处理数/失败数、耗时、tokens、预估费用 vs 实际费用、记忆 files/index 变化、versions 捕获数。3) 若 alerts.recent_failures 非空但最近一次 nightly 本身成功（没有走失败分支）：只在摘要末尾附注「最近 7 天另有 N 次失败记录」，列出时间（ts）、退出码（exit_code）、原因摘要（reason）、记录目录（records_dir），不要写成「昨晚失败」。4) 若最近 7 天有 warnings 或 problems（alerts.recent_warnings_or_problems 非空，或最新运行 warnings_count/problems_count > 0），再提一句。只读，不要修改任何文件。' --runs-in chat --json
 ```
 
 完整中文 prompt 模板（可直接粘贴到 Orca 自动化的 prompt 编辑框）：
@@ -255,15 +255,21 @@ orca automations create --bot <bot名> --name 'dreaming 每晚摘要' --trigger 
 你在只读模式下工作：不要修改任何文件，不要运行 nightly 或其他会写文件的命令。
 
 1. 运行：cd ~/orca/projects/dreaming && python3 run_dream.py status --json --last 7
-2. 解析 JSON 输出（schema dreaming.status/v1），取最新一条 runs 记录（优先 kind=nightly），以及 alerts、summary.last_7d、nightly_state。
+2. 解析 JSON 输出（schema dreaming.status/v1）：
+   - latest_nightly = runs 中最新一条 kind=="nightly" 的记录（runs 按时间倒序，取第一个 kind=="nightly"；没有则看 nightly_state / alerts.latest_status）；
+   - 同时取 alerts、summary.last_7d、nightly_state；注意 alerts.recent_failures 是最近 7 天窗口，不代表最新一次 nightly 失败。
 3. 向 owner 发一段简短中文摘要（不要贴原始 JSON）：
-   - 正常分支（alerts.latest_failed 为 false 且 alerts.recent_failures 为空）：
+   - 失败分支（仅当 alerts.latest_failed 为 true，或 latest_nightly 存在且其 status == "failed" 或 exit_code != 0）：
+     标题醒目写「⚠️ dreaming 昨晚失败」，列出退出码、原因摘要（latest_nightly.failure_summary 或 alerts.recent_failures[].reason）、记录目录（latest_nightly.records_dir 或 alerts.recent_failures[].records_dir），并说明窗口未推进、下一晚会自动重试同一窗口。
+   - 正常分支（不满足失败分支条件；最近一次 nightly 为 ok/nothing，或没有 nightly 记录）：
      说明昨晚状态（ok 或 nothing）、处理/失败数（processed/failures）、耗时（duration_s）、tokens（tokens_total）、预估费用 vs 实际费用（cost_estimate_usd / cost_actual_usd）、记忆 files/index 变化（memory_files_before→after、index_entries_before→after）、versions 捕获数（versions_captured）。
-   - 失败分支（alerts.latest_failed 为 true 或 alerts.recent_failures 非空）：
-     标题醒目写「⚠️ dreaming 昨晚失败」，列出退出码、原因摘要（alerts.recent_failures[].reason 或最新运行 failure_summary）、记录目录（records_dir），并说明窗口未推进、下一晚会自动重试同一窗口。
+   - 若 alerts.recent_failures 非空且没有走失败分支（最近一次 nightly 本身成功）：
+     只在摘要末尾附注「最近 7 天另有 N 次失败记录」，列出每条的时间（ts）、exit_code、原因摘要（reason）、记录目录（records_dir）；不要写成「昨晚失败」。
    - 若最近有 warnings/problems（alerts.recent_warnings_or_problems 非空，或最新运行 warnings_count/problems_count > 0），在摘要末尾提一句。
 4. 只读：不要修改任何文件，不要运行除 status 以外的 dreaming 命令。
 ```
+
+说明：`alerts.recent_failures` 是最近 7 天（UTC）窗口，可能仍包含已经重试成功的失败尝试；是否「昨晚失败」只看 `alerts.latest_failed` 或最新一条 `kind=="nightly"` 的 `runs` 记录。最近一次 nightly 成功但 7 天内有失败时，只在正常摘要末尾附注，不写成「昨晚失败」。
 
 （若自动化平台会按新会话启动 bot，可在 prompt 开头加一行“不要回复本说明以外的确认消息”。）
 

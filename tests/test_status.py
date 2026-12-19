@@ -662,8 +662,19 @@ def test_docs_monitoring_required_content():
         "不要修改任何文件",
         "失败提醒",
         "每日摘要",
+        # daily-summary failure branch is based on the latest nightly, not the 7-day window
+        "最新一条",
+        'kind=="nightly"',
+        "exit_code != 0",
+        "最近 7 天另有",
+        "只在摘要末尾附注",
     ):
         assert needle in text, needle
+    # The old buggy conditions (treating any 7-day failure as last-night failure) are gone.
+    assert "alerts.latest_failed 为 true 或 alerts.recent_failures 非空" not in text
+    assert "正常分支（alerts.latest_failed 为 false 且 alerts.recent_failures 为空）" not in text
+    # §4.2 failure reminder keeps its latest-nightly-only condition.
+    assert "仅当 alerts.latest_failed 为 true，或最新一次 nightly 运行失败" in text
 
 
 def test_config_status_help_exit_codes(capsys):

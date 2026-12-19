@@ -385,7 +385,7 @@ CONFIG_SPECS: tuple[ConfigSpec, ...] = (
             "Optional memory-owner run preferences (what to keep or emphasize and how to "
             "organize memory). Injected only into the analyzer and organizer system "
             "prompts; does not override the safety and quality rules. Surrounding "
-            "whitespace is trimmed; cannot be combined with instructions_file."
+            "whitespace is trimmed; cannot be combined with non-empty instructions_file."
         ),
         example=(
             "This memory helps an assistant work with one person. Organize it around "
@@ -406,8 +406,9 @@ CONFIG_SPECS: tuple[ConfigSpec, ...] = (
             "configuration error)"
         ),
         description=(
-            "Path to a UTF-8 file holding the run preferences text (trimmed; blank file "
-            "= unset; ≤ 4,000 characters). Cannot be combined with instructions."
+            "Path to a UTF-8 file holding the run preferences text (trimmed; a blank file "
+            "is treated as unset and recorded as no instructions_file; ≤ 4,000 "
+            "characters). Cannot be combined with non-empty instructions."
         ),
         example="instructions.txt",
         default_display="— (unset)",
@@ -707,13 +708,8 @@ def resolve_config(
 
     instructions_text = values.get("instructions")
     instructions_file = values.get("instructions_file")
-    if instructions_text is not None and instructions_file is not None:
-        errors.append(
-            "instructions / instructions_file: --instructions (DREAMING_INSTRUCTIONS) "
-            "and --instructions-file (DREAMING_INSTRUCTIONS_FILE) cannot both be set; "
-            "choose one of the two."
-        )
-    elif instructions_file is not None:
+    file_text: str | None = None
+    if instructions_file is not None:
         file_label = (
             f"instructions_file: {_source_names(SPECS_BY_KEY['instructions_file'])} "
             f"(from {sources.get('instructions_file', 'default')})"
@@ -731,15 +727,30 @@ def resolve_config(
                 f"{file_label}: could not read file {instructions_file}: {exc}."
             )
         else:
-            file_text = raw_file_text.strip()
-            if len(file_text) > INSTRUCTIONS_MAX_CHARS:
+            stripped_file_text = raw_file_text.strip()
+            if len(stripped_file_text) > INSTRUCTIONS_MAX_CHARS:
                 errors.append(
-                    f"{file_label}: file content is {len(file_text):,} characters; must "
-                    f"be at most {INSTRUCTIONS_MAX_CHARS:,} characters."
+                    f"{file_label}: file content is {len(stripped_file_text):,} characters; "
+                    f"must be at most {INSTRUCTIONS_MAX_CHARS:,} characters."
                 )
-            elif file_text:
-                values["instructions"] = file_text
-                sources["instructions"] = sources.get("instructions_file", "default")
+            elif stripped_file_text:
+                file_text = stripped_file_text
+            else:
+                # A blank/whitespace-only file is treated as unset, including as an
+                # instructions_file value: it is not recorded and never conflicts.
+                values.pop("instructions_file", None)
+
+    # Mutual exclusion is decided after parsing both sources: only two non-empty
+    # effective values conflict (a blank instructions_file is unset).
+    if instructions_text is not None and file_text is not None:
+        errors.append(
+            "instructions / instructions_file: --instructions (DREAMING_INSTRUCTIONS) "
+            "and --instructions-file (DREAMING_INSTRUCTIONS_FILE) cannot both be set; "
+            "choose one of the two."
+        )
+    elif file_text is not None:
+        values["instructions"] = file_text
+        sources["instructions"] = sources.get("instructions_file", "default")
 
     base_url = values.get("base_url")
     if isinstance(base_url, str) and base_url:

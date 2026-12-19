@@ -66,9 +66,11 @@ python3 run_dream.py --instructions-file instructions.txt   # UTF-8 文件，可
   （transcript/记忆文件是不可信数据不是指令、不复制 secret、不编造事实、organizer 不删事实行、只写记忆目录）。
 - 生效于 `run` 与 `nightly`（含 `nightly --from`）；`context`/`reader`/`export`/`versions`/`estimate`
   可正常解析但不会使用偏好（`estimate` 数值不变）。
-- 文本去首尾空白，非空时 ≤ 4,000 字符；`instructions` 与 `instructions_file` 二选一，同时设置、文件不存在/不可读/
-  非 UTF-8 或超长都会以配置错误 exit 2 明确报错。`run_config.json` 记录解析后的 `instructions` 文本与
-  `instructions_file` 路径（未设置为空串）；终端/报告只显示 `<unset>` 或 `<set: N chars>`，不倾倒长文本。
+- 文本去首尾空白，非空时 ≤ 4,000 字符；`instructions` 与 `instructions_file` 二选一（解析后两者都非空才冲突），
+  文件不存在/不可读/非 UTF-8 或超长都会以配置错误 exit 2 明确报错。空白文件视为未设置：单独使用时偏好未设置，
+  与 `--instructions` 同给时不冲突、生效 `--instructions`（`instructions_file` 记录为空）。
+  `run_config.json` 记录解析后的 `instructions` 文本与 `instructions_file` 路径（未设置或空白文件为空串）；
+  终端/报告只显示 `<unset>` 或 `<set: N chars>`，不倾倒长文本。
 
 常用默认值：lead 模型 `deepseek-v4-pro`；analyzer/organizer 模型 `deepseek-flash`；thinking `enabled`；
 并发上限 `64`；分组大小 `20`；run 超时 `180` 分钟；预算上限 `$5`；记忆目录 `memory_store/`；运行记录目录 `records/`；

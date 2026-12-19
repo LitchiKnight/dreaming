@@ -278,17 +278,20 @@ def test_instructions_file_loading_blank_and_sources(tmp_path):
     assert cfg_dot.instructions == cfg.instructions
     assert cfg_dot.sources["instructions_file"] == "dotenv"
 
-    # A blank file is treated as unset (prompts byte-identical) but the path is kept.
+    # A blank file is treated as unset (prompts byte-identical): it is not recorded
+    # as an active instructions_file path.
     blank = tmp_path / "blank.txt"
     blank.write_text(" \n\t\n\n", encoding="utf-8")
     cfg_blank = _resolve(tmp_path, cli={"instructions_file": str(blank)})
     assert cfg_blank.instructions == ""
-    assert cfg_blank.instructions_file == blank.resolve()
+    assert cfg_blank.instructions_file is None
     base_a, base_o = baseline_prompts(cfg_blank)
     assert build_analyzer_system(cfg_blank, cfg_blank.memory_dir) == base_a
     assert build_organizer_system(cfg_blank, cfg_blank.memory_dir) == base_o
     assert cfg_blank.display_dict()["instructions"] == "<unset>"
-    assert cfg_blank.display_dict()["instructions_file"] == str(blank.resolve())
+    assert cfg_blank.display_dict()["instructions_file"] == "<unset>"
+    assert cfg_blank.record_dict()["instructions"] == ""
+    assert cfg_blank.record_dict()["instructions_file"] == ""
 
 
 # ---------------------------------------------------------------------------
@@ -320,6 +323,79 @@ def test_instructions_mutual_exclusion(tmp_path):
             },
         )
     assert "choose one" in str(info2.value)
+
+
+def test_blank_instructions_file_does_not_conflict_with_instructions(tmp_path):
+    blank = tmp_path / "blank.txt"
+    blank.write_text("  \n\t\n", encoding="utf-8")
+    non_empty = tmp_path / "prefs.txt"
+    non_empty.write_text("from file\nsecond line", encoding="utf-8")
+
+    # non-empty instructions + blank instructions_file -> instructions wins, no error
+    cfg_cli = _resolve(
+        tmp_path,
+        cli={"instructions": "  from cli\nline two  ", "instructions_file": str(blank)},
+    )
+    assert cfg_cli.instructions == "from cli\nline two"
+    assert cfg_cli.instructions_file is None
+    assert cfg_cli.sources["instructions"] == "cli"
+    assert cfg_cli.record_dict()["instructions"] == "from cli\nline two"
+    assert cfg_cli.record_dict()["instructions_file"] == ""
+    analyzer = build_analyzer_system(cfg_cli, cfg_cli.memory_dir)
+    organizer = build_organizer_system(cfg_cli, cfg_cli.memory_dir)
+    assert RUN_PREFERENCES_HEADING in analyzer and "from cli\nline two" in analyzer
+    assert RUN_PREFERENCES_HEADING in organizer and "from cli\nline two" in organizer
+    assert cfg_cli.display_dict()["instructions_file"] == "<unset>"
+
+    # env instructions + dotenv blank instructions_file -> still no conflict
+    cfg_mixed = _resolve(
+        tmp_path,
+        environ={"DEEPSEEK_API_KEY": TEST_API_KEY, "DREAMING_INSTRUCTIONS": "from env"},
+        dotenv={"DREAMING_INSTRUCTIONS_FILE": "blank.txt"},
+    )
+    assert cfg_mixed.instructions == "from env"
+    assert cfg_mixed.instructions_file is None
+
+    # env blank instructions + non-empty instructions_file -> file content wins
+    cfg_blank_cli = _resolve(
+        tmp_path,
+        environ={"DEEPSEEK_API_KEY": TEST_API_KEY, "DREAMING_INSTRUCTIONS": "   "},
+        dotenv={"DREAMING_INSTRUCTIONS_FILE": "prefs.txt"},
+    )
+    assert cfg_blank_cli.instructions == "from file\nsecond line"
+    assert cfg_blank_cli.instructions_file == non_empty.resolve()
+    assert cfg_blank_cli.sources["instructions"] == "dotenv"
+
+    # both blank -> unset baseline prompts
+    cfg_both_blank = _resolve(
+        tmp_path,
+        cli={"instructions": " \n ", "instructions_file": str(blank)},
+    )
+    assert cfg_both_blank.instructions == ""
+    assert cfg_both_blank.instructions_file is None
+    base_a, base_o = baseline_prompts(cfg_both_blank)
+    assert build_analyzer_system(cfg_both_blank, cfg_both_blank.memory_dir) == base_a
+    assert build_organizer_system(cfg_both_blank, cfg_both_blank.memory_dir) == base_o
+
+    # run_config.json keeps the same semantics for a CLI run with a blank file.
+    instructions = "CLI instruction used with a blank file.\nSecond line."
+    cfg = make_config(
+        tmp_path,
+        instructions=instructions,
+        instructions_file=str(blank),
+    )
+    assert cfg.instructions == instructions
+    assert cfg.instructions_file is None
+    paths = write_transcripts(tmp_path, ["01-alpha.txt"])
+    script = build_script(paths, cfg.memory_dir)
+    runner = MemoryRunner(cfg.memory_dir, ["01-alpha.txt"])
+    responses = happy_lead_responses(script, expected=1, processed=1, index_entries=1)
+    code, llm, out, err = run_orch(cfg, responses, runner)
+    assert code == EXIT_OK, err
+    rec = find_record_dir(tmp_path)
+    run_cfg = json.loads((rec / "run_config.json").read_text())
+    assert run_cfg["config"]["instructions"] == instructions
+    assert run_cfg["config"]["instructions_file"] == ""
 
 
 def test_instructions_length_limit(tmp_path):
@@ -395,6 +471,12 @@ def test_instructions_cli_errors_exit_2(tmp_path, monkeypatch, capsys):
 
     missing = tmp_path / "missing.txt"
     code = cli.main(["run", "--instructions-file", str(missing)])
+    assert code == 2
+    err = capsys.readouterr().err
+    assert "not found" in err and str(missing) in err
+
+    # A missing file is still an error even when instructions text is also given.
+    code = cli.main(["run", "--instructions", "x", "--instructions-file", str(missing)])
     assert code == 2
     err = capsys.readouterr().err
     assert "not found" in err and str(missing) in err

@@ -306,13 +306,17 @@ def test_offline_commands_do_not_require_api_key(tmp_path, monkeypatch, capsys):
     assert "No versions found" in out
     code = cli.main(["nightly", "--dry-run", "--transcripts", str(transcripts),
                      "--memory-dir", str(tmp_path / "m2"), "--records-dir", str(tmp_path / "r2"),
+                     "--versions-dir", str(tmp_path / "v2"),
                      "--nightly-state-file", str(tmp_path / "nope" / "state.json"),
-                     "--nightly-log-dir", str(tmp_path / "nope" / "logs")])
+                     "--nightly-log-dir", str(tmp_path / "nope" / "logs"),
+                     "--nightly-history-file", str(tmp_path / "nope" / "nightly_history.jsonl"),
+                     "--dashboard-html", str(tmp_path / "nope" / "dashboard.html")])
     assert code == 0
     cap = capsys.readouterr()
     assert "Nightly window since:" in cap.out
     assert not (tmp_path / "m2").exists()
     assert not (tmp_path / "r2").exists()
+    assert not (tmp_path / "v2").exists()
     assert not (tmp_path / "nope").exists()
     src = tmp_path / "src"
     src.mkdir()
@@ -340,13 +344,19 @@ def test_key_requiring_commands_exit_2_without_api_key(tmp_path, monkeypatch, ca
     assert cli.main(["nightly", "--transcripts", str(transcripts),
                      "--nightly-state-file", str(tmp_path / "state.json"),
                      "--nightly-log-dir", str(tmp_path / "logs"),
+                     "--nightly-history-file", str(tmp_path / "history.jsonl"),
+                     "--dashboard-html", str(tmp_path / "dashboard.html"),
                      "--memory-dir", str(tmp_path / "m2"),
-                     "--records-dir", str(tmp_path / "r2")]) == 2
+                     "--records-dir", str(tmp_path / "r2"),
+                     "--versions-dir", str(tmp_path / "v2")]) == 2
     assert "DEEPSEEK_API_KEY" in capsys.readouterr().err
     assert not (tmp_path / "state.json").exists()
     assert not (tmp_path / "logs").exists()
+    assert not (tmp_path / "history.jsonl").exists()
+    assert not (tmp_path / "dashboard.html").exists()
     assert not (tmp_path / "m2").exists()
     assert not (tmp_path / "r2").exists()
+    assert not (tmp_path / "v2").exists()
 
 
 def test_cli_missing_key_exits_2_without_creating_outputs(tmp_path, monkeypatch, capsys):

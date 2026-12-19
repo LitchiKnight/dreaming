@@ -397,6 +397,10 @@ def test_dry_run_reads_only_and_corrupt_state_exits_2(tmp_path, monkeypatch, cap
             str(tmp_path / "cli-state.json"),
             "--nightly-log-dir",
             str(tmp_path / "cli-logs"),
+            "--nightly-history-file",
+            str(tmp_path / "cli-history.jsonl"),
+            "--dashboard-html",
+            str(tmp_path / "cli-dashboard.html"),
         ]
     )
     assert code == 0
@@ -407,6 +411,8 @@ def test_dry_run_reads_only_and_corrupt_state_exits_2(tmp_path, monkeypatch, cap
     assert not (tmp_path / "cli-records").exists()
     assert not (tmp_path / "cli-state.json").exists()
     assert not (tmp_path / "cli-logs").exists()
+    assert not (tmp_path / "cli-history.jsonl").exists()
+    assert not (tmp_path / "cli-dashboard.html").exists()
 
     # corrupt state file -> exit 2 with clear error, never silently reset
     state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -449,6 +455,10 @@ def test_dry_run_reads_only_and_corrupt_state_exits_2(tmp_path, monkeypatch, cap
             str(state_path),
             "--nightly-log-dir",
             str(tmp_path / "cli2-logs"),
+            "--nightly-history-file",
+            str(tmp_path / "cli2-history.jsonl"),
+            "--dashboard-html",
+            str(tmp_path / "cli2-dashboard.html"),
         ]
     )
     assert code5 == 2
@@ -731,6 +741,8 @@ def test_nightly_builtin_export_budget_precheck_and_config_errors(tmp_path, monk
         "--versions-dir", str(tmp_path / "v2"),
         "--nightly-state-file", str(tmp_path / "state2.json"),
         "--nightly-log-dir", str(tmp_path / "logs2"),
+        "--nightly-history-file", str(tmp_path / "history2.jsonl"),
+        "--dashboard-html", str(tmp_path / "dashboard2.html"),
     ]
     state2 = tmp_path / "state2.json"
     state2.write_text(json.dumps({
@@ -764,10 +776,14 @@ def test_nightly_builtin_export_budget_precheck_and_config_errors(tmp_path, monk
     code = cli.main([
         "nightly", "--dry-run", "--from", "nope", "--source", str(src),
         "--nightly-state-file", str(dry_state), "--nightly-log-dir", str(tmp_path / "dry-logs"),
+        "--nightly-history-file", str(tmp_path / "dry-history.jsonl"),
+        "--dashboard-html", str(tmp_path / "dry-dashboard.html"),
     ])
     assert code == 2
     capsys.readouterr()
     assert not dry_state.exists() and not (tmp_path / "dry-logs").exists()
+    assert not (tmp_path / "dry-history.jsonl").exists()
+    assert not (tmp_path / "dry-dashboard.html").exists()
 
 
 def test_nightly_export_dry_run_cli_without_key_and_missing_source(tmp_path, monkeypatch, capsys):
@@ -782,6 +798,8 @@ def test_nightly_export_dry_run_cli_without_key_and_missing_source(tmp_path, mon
         "--nightly-state-file", str(state), "--nightly-log-dir", str(tmp_path / "logs"),
         "--memory-dir", str(tmp_path / "m"), "--records-dir", str(tmp_path / "r"),
         "--versions-dir", str(tmp_path / "v"),
+        "--nightly-history-file", str(tmp_path / "history.jsonl"),
+        "--dashboard-html", str(tmp_path / "dashboard.html"),
     ])
     assert code == 0
     out = capsys.readouterr().out
@@ -789,15 +807,21 @@ def test_nightly_export_dry_run_cli_without_key_and_missing_source(tmp_path, mon
     assert "old.jsonl: before-since" in out
     assert not state.exists() and not (tmp_path / "logs").exists()
     assert not (tmp_path / "r").exists() and not (tmp_path / "m").exists()
+    assert not (tmp_path / "history.jsonl").exists()
+    assert not (tmp_path / "dashboard.html").exists()
 
     # missing source -> input error (exit 3), still no files written for dry-run
     code = cli.main([
         "nightly", "--dry-run", "--from", "claude-code", "--source", str(tmp_path / "missing"),
         "--nightly-state-file", str(state), "--nightly-log-dir", str(tmp_path / "logs"),
+        "--nightly-history-file", str(tmp_path / "history.jsonl"),
+        "--dashboard-html", str(tmp_path / "dashboard.html"),
     ])
     assert code == 3
     assert "does not exist" in capsys.readouterr().err
     assert not state.exists() and not (tmp_path / "logs").exists()
+    assert not (tmp_path / "history.jsonl").exists()
+    assert not (tmp_path / "dashboard.html").exists()
 
 
 def test_nightly_input_errors_exit_3_and_do_not_advance(tmp_path):

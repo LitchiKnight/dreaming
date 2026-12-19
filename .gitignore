@@ -1,0 +1,20 @@
+# Local secrets (never commit)
+.env
+.env.*
+!.env.example
+
+# Run outputs (contain transcripts / memory text)
+records/
+memory_store/
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+.venv/
+venv/
+
+# OS / editors
+.DS_Store
+*.tmp

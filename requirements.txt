@@ -1,0 +1,5 @@
+# Runtime dependency (DeepSeek OpenAI-compatible Chat Completions client).
+openai>=2.0,<3
+
+# Test dependency (pytest; unit tests are offline and mock the LLM).
+pytest>=8

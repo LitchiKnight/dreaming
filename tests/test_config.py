@@ -1,0 +1,300 @@
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+from dreaming import cli
+from dreaming.config import (
+    CONFIG_SPECS,
+    PROJECT_ROOT,
+    ConfigError,
+    parse_dotenv_text,
+    redact_secret,
+    resolve_config,
+)
+from helpers import TEST_API_KEY, make_config
+
+DOCS = PROJECT_ROOT / "docs" / "configuration.md"
+ENV_EXAMPLE = PROJECT_ROOT / ".env.example"
+
+
+def _resolve(tmp_path, cli=None, environ=None, dotenv=None):
+    return resolve_config(
+        cli=cli or {},
+        environ=environ if environ is not None else {"DEEPSEEK_API_KEY": TEST_API_KEY},
+        dotenv=dotenv or {},
+        project_root=tmp_path,
+    )
+
+
+def test_defaults(tmp_path):
+    cfg = _resolve(tmp_path, environ={"DEEPSEEK_API_KEY": TEST_API_KEY})
+    assert cfg.base_url == "https://api.deepseek.com"
+    assert cfg.transcripts == (tmp_path / "example_data/memory_distill/transcripts").resolve()
+    assert cfg.memory_dir == (tmp_path / "memory_store").resolve()
+    assert cfg.records_dir == (tmp_path / "records").resolve()
+    assert cfg.lead_model == "deepseek-v4-pro"
+    assert cfg.analyzer_model == "deepseek-flash"
+    assert cfg.organizer_model == "deepseek-flash"
+    assert cfg.max_concurrency == 64
+    assert cfg.group_size == 20
+    assert cfg.run_timeout_minutes == 180
+    assert cfg.budget_usd == 5.0
+    assert cfg.thinking == "enabled"
+    assert all(source == "default" for key, source in cfg.sources.items() if key != "api_key")
+    assert cfg.sources["api_key"] == "env"
+
+
+def test_precedence_cli_env_dotenv_default(tmp_path):
+    environ = {
+        "DEEPSEEK_API_KEY": TEST_API_KEY,
+        "DREAMING_GROUP_SIZE": "9",
+        "DREAMING_MAX_CONCURRENCY": "12",
+    }
+    dotenv = {"DREAMING_GROUP_SIZE": "5", "DREAMING_MAX_CONCURRENCY": "4", "DREAMING_THINKING": "disabled"}
+    cfg = _resolve(tmp_path, cli={"group_size": "3"}, environ=environ, dotenv=dotenv)
+    assert cfg.group_size == 3 and cfg.sources["group_size"] == "cli"
+    assert cfg.max_concurrency == 12 and cfg.sources["max_concurrency"] == "env"
+    assert cfg.thinking == "disabled" and cfg.sources["thinking"] == "dotenv"
+    assert cfg.run_timeout_minutes == 180 and cfg.sources["run_timeout_minutes"] == "default"
+
+
+def test_paths_resolve_against_project_root(tmp_path):
+    cfg = _resolve(
+        tmp_path,
+        cli={"transcripts": "in", "memory_dir": "mem", "records_dir": str(tmp_path / "abs_rec")},
+    )
+    assert cfg.transcripts == tmp_path / "in"
+    assert cfg.memory_dir == tmp_path / "mem"
+    assert cfg.records_dir == tmp_path / "abs_rec"
+
+
+def test_dotenv_parser():
+    text = """
+# comment
+DEEPSEEK_API_KEY=abc123
+export DREAMING_GROUP_SIZE=5
+DREAMING_LEAD_MODEL="deepseek-flash"  # trailing
+DREAMING_ANALYZER_MODEL='deepseek-flash'
+QUOTED_HASH="a # b"
+UNQUOTED_HASH=val # comment
+EMPTY=
+"""
+    parsed = parse_dotenv_text(text)
+    assert parsed["DEEPSEEK_API_KEY"] == "abc123"
+    assert parsed["DREAMING_GROUP_SIZE"] == "5"
+    assert parsed["DREAMING_LEAD_MODEL"] == "deepseek-flash"
+    assert parsed["DREAMING_ANALYZER_MODEL"] == "deepseek-flash"
+    assert parsed["QUOTED_HASH"] == "a # b"
+    assert parsed["UNQUOTED_HASH"] == "val"
+    assert parsed["EMPTY"] == ""
+
+
+@pytest.mark.parametrize(
+    "cli, environ, needle",
+    [
+        ({}, {}, "DEEPSEEK_API_KEY"),
+        ({}, {"DEEPSEEK_API_KEY": "   "}, "DEEPSEEK_API_KEY"),
+        ({"base_url": "ftp://api.deepseek.com"}, None, "base_url"),
+        ({"max_concurrency": "0"}, None, "--max-concurrency"),
+        ({"max_concurrency": "65"}, None, "1–64"),
+        ({"max_concurrency": "abc"}, None, "not an integer"),
+        ({"max_concurrency": "1.5"}, None, "not an integer"),
+        ({"group_size": "0"}, None, "1–500"),
+        ({"group_size": "501"}, None, "1–500"),
+        ({"run_timeout_minutes": "0"}, None, "1–1440"),
+        ({"run_timeout_minutes": "1441"}, None, "1–1440"),
+        ({"budget_usd": "0"}, None, "> 0"),
+        ({"budget_usd": "-1"}, None, "> 0"),
+        ({"budget_usd": "10001"}, None, "10000"),
+        ({"budget_usd": "abc"}, None, "not a number"),
+        ({"budget_usd": "nan"}, None, "finite"),
+        ({"budget_usd": "inf"}, None, "finite"),
+        ({"thinking": "maybe"}, None, "enabled | disabled"),
+    ],
+)
+def test_invalid_values_fail_with_clear_errors(tmp_path, cli, environ, needle):
+    env = {"DEEPSEEK_API_KEY": TEST_API_KEY} if environ is None else environ
+    with pytest.raises(ConfigError) as info:
+        _resolve(tmp_path, cli=cli, environ=env)
+    text = "\n".join(info.value.errors)
+    assert needle in text
+
+
+def test_multiple_errors_are_collected(tmp_path):
+    with pytest.raises(ConfigError) as info:
+        _resolve(tmp_path, cli={"max_concurrency": "999", "thinking": "x"}, environ={})
+    joined = "\n".join(info.value.errors)
+    assert "DEEPSEEK_API_KEY" in joined
+    assert "--max-concurrency" in joined
+    assert "DREAMING_THINKING" in joined
+    assert len(info.value.errors) == 3
+
+
+def test_empty_env_model_name_is_rejected(tmp_path):
+    with pytest.raises(ConfigError) as info:
+        _resolve(tmp_path, environ={"DEEPSEEK_API_KEY": TEST_API_KEY, "DREAMING_LEAD_MODEL": "  "})
+    assert "DREAMING_LEAD_MODEL" in str(info.value)
+
+
+def test_redaction_and_sources(tmp_path):
+    cfg = make_config(tmp_path)
+    display = cfg.display_dict()
+    assert display["api_key"] == "<redacted>"
+    assert TEST_API_KEY not in json.dumps(display)
+    assert TEST_API_KEY not in repr(cfg)
+    items = dict((name, (value, source)) for name, value, source in cfg.display_items())
+    assert items["api_key"][0] == "<redacted>"
+    assert TEST_API_KEY not in str(cfg.display_items())
+    assert redact_secret(f"error with {TEST_API_KEY} inside", TEST_API_KEY) == "error with <redacted> inside"
+    assert redact_secret("nothing", None) == "nothing"
+
+
+def _parse_docs_table():
+    text = DOCS.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    start = None
+    for i, line in enumerate(lines):
+        if line.startswith("| Config key |"):
+            start = i
+            break
+    assert start is not None, "configuration options table not found"
+    rows = []
+    for line in lines[start + 2 :]:
+        if not line.startswith("|"):
+            break
+        cells = [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", line)[1:-1]]
+        rows.append(cells)
+    return rows
+
+
+def test_configuration_docs_match_specs():
+    assert DOCS.exists()
+    rows = _parse_docs_table()
+    type_names = {"secret": "string (secret)", "str": "string", "path": "path", "int": "integer", "float": "number", "enum": "enum"}
+    expected = []
+    for spec in CONFIG_SPECS:
+        if spec.default is None:
+            default_text = "— (required)"
+        elif isinstance(spec.default, float) and spec.default.is_integer():
+            default_text = str(int(spec.default))
+        else:
+            default_text = str(spec.default)
+        expected.append(
+            [
+                spec.key,
+                spec.cli or "—",
+                spec.env,
+                type_names[spec.kind],
+                default_text,
+                spec.range_text,
+                spec.description,
+                spec.example,
+            ]
+        )
+    assert rows == expected
+
+
+def test_env_example_lists_every_env_var_without_real_key():
+    text = ENV_EXAMPLE.read_text(encoding="utf-8")
+    for spec in CONFIG_SPECS:
+        assert re.search(rf"^#?\s*{re.escape(spec.env)}=", text, flags=re.MULTILINE), spec.env
+    assert re.search(r"^DEEPSEEK_API_KEY=\s*$", text, flags=re.MULTILINE)
+    assert not re.search(r"sk-[A-Za-z0-9]{16,}", text)
+    assert "DEEPSEEK_API_KEY" in text
+
+
+def test_gitignore_hides_env_and_run_outputs():
+    text = (PROJECT_ROOT / ".gitignore").read_text(encoding="utf-8")
+    lines = {line.strip() for line in text.splitlines()}
+    assert ".env" in lines
+    assert "records/" in lines
+    assert "memory_store/" in lines
+    assert "!.env.example" in lines
+
+
+def test_no_anthropic_sdk_or_endpoint_in_code():
+    files = list((PROJECT_ROOT / "dreaming").rglob("*.py")) + [PROJECT_ROOT / "run_dream.py"]
+    forbidden = [r"^\s*import\s+anthropic", r"^\s*from\s+anthropic", r"api\.anthropic\.com", r"ANTHROPIC_API_KEY"]
+    for path in files:
+        text = path.read_text(encoding="utf-8")
+        for pattern in forbidden:
+            assert not re.search(pattern, text, flags=re.MULTILINE), f"{pattern} found in {path}"
+    req = (PROJECT_ROOT / "requirements.txt").read_text(encoding="utf-8").lower()
+    assert "anthropic" not in req
+    env_example = ENV_EXAMPLE.read_text(encoding="utf-8")
+    assert "ANTHROPIC" not in env_example
+    assert "anthropic" not in env_example.lower()
+
+
+def test_cli_parser_flags_match_specs():
+    parser = cli.build_run_parser()
+    flags = set()
+    for action in parser._actions:
+        for opt in action.option_strings:
+            flags.add(opt)
+    expected = {spec.cli for spec in CONFIG_SPECS if spec.cli}
+    assert flags - {"-h", "--help"} == expected
+    assert cli.parse_cli(["run", "--max-concurrency", "8", "--thinking", "disabled"]) == {
+        "base_url": None,
+        "transcripts": None,
+        "memory_dir": None,
+        "records_dir": None,
+        "max_concurrency": "8",
+        "group_size": None,
+        "run_timeout_minutes": None,
+        "budget_usd": None,
+        "thinking": "disabled",
+    }
+    assert cli.parse_cli([])["max_concurrency"] is None
+    with pytest.raises(SystemExit) as info:
+        cli.parse_cli(["--not-a-flag"])
+    assert info.value.code == 2
+
+
+def test_cli_missing_key_exits_2_without_creating_outputs(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.chdir(tmp_path)
+    code = cli.main(["--transcripts", str(tmp_path / "t"), "--memory-dir", str(tmp_path / "m")])
+    assert code == 2
+    err = capsys.readouterr().err
+    assert "DEEPSEEK_API_KEY" in err
+    assert "Configuration error" in err
+    assert not (tmp_path / "m").exists()
+
+
+def test_cli_invalid_value_exits_2(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", TEST_API_KEY)
+    code = cli.main(["--max-concurrency", "100"])
+    assert code == 2
+    err = capsys.readouterr().err
+    assert "--max-concurrency" in err
+    assert "1–64" in err
+
+
+def test_actual_dotenv_file_is_loaded_and_env_wins(tmp_path):
+    (tmp_path / ".env").write_text(
+        "DEEPSEEK_API_KEY=from-dotenv-file\nDREAMING_GROUP_SIZE=7\nDREAMING_THINKING=disabled\n",
+        encoding="utf-8",
+    )
+    cfg = resolve_config(cli={}, environ={"DREAMING_GROUP_SIZE": "9"}, dotenv=None, project_root=tmp_path)
+    assert cfg.api_key == "from-dotenv-file"
+    assert cfg.sources["api_key"] == "dotenv"
+    assert cfg.group_size == 9 and cfg.sources["group_size"] == "env"
+    assert cfg.thinking == "disabled" and cfg.sources["thinking"] == "dotenv"
+    cfg2 = resolve_config(cli={"thinking": "enabled"}, environ={}, dotenv=None, project_root=tmp_path)
+    assert cfg2.thinking == "enabled" and cfg2.sources["thinking"] == "cli"
+
+
+def test_cli_help_exits_zero(capsys):
+    assert cli.main(["--help"]) == 0
+    out = capsys.readouterr().out
+    assert "usage: dreaming run" in out
+    assert "--max-concurrency" in out
+    assert "--group-size" in out
+    assert "docs/configuration.md" in out
+    assert cli.main(["run", "--help"]) == 0
+    assert "--thinking" in capsys.readouterr().out
+    assert cli.main(["--version"]) == 0
+    assert "dreaming" in capsys.readouterr().out

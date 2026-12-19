@@ -558,7 +558,7 @@ class Orchestrator:
             {
                 "run_id": records.run_id,
                 "started_at": started_iso,
-                "config": config.display_dict(),
+                "config": config.record_dict(),
                 "config_sources": dict(config.sources),
             },
         )
@@ -913,7 +913,7 @@ class Orchestrator:
                 "run_id": records.run_id,
                 "started_at": started_iso,
                 "ended_at": _iso(ended),
-                "config": config.display_dict(),
+                "config": config.record_dict(),
                 "config_sources": dict(config.sources),
             },
         )

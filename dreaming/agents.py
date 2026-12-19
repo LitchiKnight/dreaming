@@ -17,6 +17,7 @@ from .promptlib import (
     ORGANIZER_NAME,
     build_analyzer_system,
     build_organizer_system,
+    build_run_preferences,
 )
 from .tools import TOOL_DEFINITIONS, ToolBox
 
@@ -287,10 +288,11 @@ class AgentRunner:
         is_analyzer = agent == ANALYZER_NAME
         role = "analyzer" if is_analyzer else "organizer"
         model = self.config.model_for_role(role)
+        run_preferences = build_run_preferences(self.config)
         system = (
-            build_analyzer_system(self.config, self.store.root)
+            build_analyzer_system(self.config, self.store.root, run_preferences)
             if is_analyzer
-            else build_organizer_system(self.config, self.store.root)
+            else build_organizer_system(self.config, self.store.root, run_preferences)
         )
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": system},

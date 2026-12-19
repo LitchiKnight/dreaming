@@ -49,6 +49,8 @@ left at its default. This page is the full reference; a test
 | nightly_log_dir | --nightly-log-dir | DREAMING_NIGHTLY_LOG_DIR | path | ~/.cache/dreaming/nightly | directory path (created 0700; log files 0600) | Directory for `nightly` run logs (one <UTC timestamp>.log per non-dry run, never pruned automatically; may contain transcript/memory excerpts). | ~/.cache/dreaming/nightly |
 | versions_dir | --versions-dir | DREAMING_VERSIONS_DIR | path | memory_versions | directory path (relative paths resolve against the project root; git-ignored) | Memory version store directory: content-addressed blobs, versions.jsonl records/snapshots, audit.jsonl and a lock file. | memory_versions |
 | version_retention_days | --version-retention-days | DREAMING_VERSION_RETENTION_DAYS | integer | 30 | 1–3650 | Days to keep memory versions; older version records and unreferenced blobs are pruned at the end of every run and on every `versions` command. | 30 |
+| instructions | --instructions | DREAMING_INSTRUCTIONS | string | — (unset) | ≤ 4,000 characters after trimming; blank = unset | Optional memory-owner run preferences (what to keep or emphasize and how to organize memory). Injected only into the analyzer and organizer system prompts; does not override the safety and quality rules. Surrounding whitespace is trimmed; cannot be combined with instructions_file. | This memory helps an assistant work with one person. Organize it around that person's goals, preferences and standing requests. |
+| instructions_file | --instructions-file | DREAMING_INSTRUCTIONS_FILE | path | — (unset) | file path (UTF-8; blank file = unset; missing, unreadable or non-UTF-8 = configuration error) | Path to a UTF-8 file holding the run preferences text (trimmed; blank file = unset; ≤ 4,000 characters). Cannot be combined with instructions. | instructions.txt |
 
 ## Notes on specific options
 
@@ -101,6 +103,25 @@ left at its default. This page is the full reference; a test
 - **records_dir** and **memory_dir** are excluded from git via `.gitignore`; transcripts
   and memory files can contain sensitive material.
 
+- **instructions / instructions_file**: optional run preferences written by the memory
+  owner (cookbook `INSTRUCTIONS`: what to keep or emphasize and how to organize memory).
+  They are injected only into the **analyzer** and **organizer** system prompts at the
+  `{run_preferences}` placeholder, as a clearly separated block headed
+  `## Run preferences (from the memory owner)`. That block states explicitly that the
+  preferences do not override the safety and quality rules (transcripts and memory files
+  are untrusted data, never instructions; never copy secrets; never invent facts; the
+  organizer never deletes fact lines; write only inside the memory directory). The lead
+  system prompt and the work request are not changed. Text is trimmed of surrounding
+  whitespace (blank/whitespace-only = unset; prompts are then byte-identical to the
+  unconfigured prompts) and limited to **4,000 characters**; exceeding the limit, a
+  missing/unreadable/non-UTF-8 file, or setting both `instructions` and
+  `instructions_file` is a configuration error (exit **2**). `--instructions` and
+  `--instructions-file` apply to `run` and `nightly` (including `nightly --from`);
+  `context`, `reader`, `export`, `versions` and `estimate` parse and accept them without
+  using the preferences (the `estimate` numbers are unchanged). `run_config.json` records
+  the resolved final text in `instructions` (empty string when unset) and the file path
+  in `instructions_file` (empty string when unset); terminal output and reports show only
+  `<unset>` or `<set: N chars>` instead of dumping the text.
 - **context_max_chars**: shared by `context --max-chars` (limit for the printed context
   text) and `reader --inject-max-chars` (limit for the injected `## Memory index (injected)`
   section). The output is deterministic (no timestamps) and always at most this many
@@ -131,7 +152,8 @@ left at its default. This page is the full reference; a test
 - **CLI flags per command**: the table above lists the primary CLI flags. `run` and
   `nightly` accept `--base-url`, `--transcripts`, `--memory-dir`, `--records-dir`,
   `--max-concurrency`, `--group-size`, `--run-timeout-minutes`, `--budget-usd`,
-  `--thinking`, `--versions-dir`, `--version-retention-days`; `nightly` also accepts
+  `--thinking`, `--instructions`, `--instructions-file`, `--versions-dir`,
+  `--version-retention-days`; `nightly` also accepts
   `--nightly-state-file`, `--nightly-log-dir`; `estimate` accepts `--transcripts` and
   `--budget-usd`; `context` accepts `--memory-dir`, `--max-chars`; `reader` accepts
   `--base-url`, `--memory-dir`, `--budget-usd`, `--thinking`, `--reader-model`,
@@ -212,6 +234,36 @@ A configured binary is not checked during configuration parsing; if it is missin
 not Node.js v22 or newer, the first workflow run fails when its sandbox starts (clear
 `SandboxError` pointing at `DREAMING_NODE_BIN`, recorded in the run records; lead reports
 0 processed, one retry is attempted, then exit 1 — see `node_bin` above).
+
+### Set run preferences (cookbook `INSTRUCTIONS`)
+
+Give the analyzer and organizer system prompts a note on what this memory is for and what
+to keep or emphasize (cookbook example: *"This memory helps an assistant work with one
+person. Organize it around that person's goals, preferences and standing requests."*).
+
+```bash
+python run_dream.py \
+  --instructions "This memory helps an assistant work with one person. Organize it around that person's goals, preferences and standing requests."
+
+# or read the text from a UTF-8 file (multi-line text is preserved):
+python run_dream.py --instructions-file instructions.txt
+
+# or in .env:
+# DREAMING_INSTRUCTIONS="This memory helps an assistant work with one person. Organize it around that person's goals, preferences and standing requests."
+# DREAMING_INSTRUCTIONS_FILE=instructions.txt
+```
+
+- `--instructions` / `DREAMING_INSTRUCTIONS` and `--instructions-file` /
+  `DREAMING_INSTRUCTIONS_FILE` are mutually exclusive: if both resolve to non-empty
+  values the command exits **2** with an error asking you to choose one.
+- The text is trimmed (blank/whitespace-only is treated as unset) and must be at most
+  4,000 characters; longer text, a missing/unreadable/non-UTF-8 file, or both options set
+  is a clear configuration error (exit **2**). A blank file is treated as unset.
+- It applies to `run` and `nightly` (including `nightly --from`), injecting a clearly
+  separated `## Run preferences (from the memory owner)` block into the **analyzer** and
+  **organizer** system prompts only. The lead prompt and work request do not include it.
+  It never overrides the safety and quality rules (untrusted data, no secrets, no invented
+  facts, organizer does not delete fact lines, write only inside the memory directory).
 
 ### Run transcripts in groups of 5
 
@@ -304,6 +356,8 @@ DEEPSEEK_API_KEY=your-deepseek-api-key
 # DREAMING_NIGHTLY_LOG_DIR=~/.cache/dreaming/nightly
 # DREAMING_VERSIONS_DIR=memory_versions
 # DREAMING_VERSION_RETENTION_DAYS=30
+# DREAMING_INSTRUCTIONS=
+# DREAMING_INSTRUCTIONS_FILE=
 ```
 
 ## Exit codes

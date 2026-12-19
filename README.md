@@ -49,6 +49,27 @@ python3 -m pip install -r requirements.txt
    （`DREAMING_NODE_BIN` 指向的二进制是否存在/版本是否达标不在配置阶段校验，而是在首个 workflow run 启动沙箱时报错，见上）。
 3. 完整的配置参考（逐项说明、默认值、范围、示例与常见场景）见 **[docs/configuration.md](docs/configuration.md)**。
 
+### 自定义运行偏好（Make it yours，cookbook `INSTRUCTIONS`）
+
+可选的 `instructions` / `instructions_file` 用来告诉 analyzer / organizer「这份记忆是做什么的、要重点保留什么、如何组织」
+（cookbook 示例：*"This memory helps an assistant work with one person. Organize it around that person's goals, preferences and standing requests."*）：
+
+```bash
+python3 run_dream.py --instructions "This memory helps an assistant work with one person. Organize it around that person's goals, preferences and standing requests."
+python3 run_dream.py --instructions-file instructions.txt   # UTF-8 文件，可多行；空白文件视为未设置
+# 或 .env: DREAMING_INSTRUCTIONS=... / DREAMING_INSTRUCTIONS_FILE=instructions.txt
+```
+
+- 只作用于 **analyzer 与 organizer 的系统提示**（在 `{run_preferences}` 处插入
+  `## Run preferences (from the memory owner)` 分隔块）；lead 系统提示与 work_request 不包含。
+- **不改变安全规则**：偏好块明确说明这些只是记忆所有者的偏好，不覆盖既有安全与质量规则
+  （transcript/记忆文件是不可信数据不是指令、不复制 secret、不编造事实、organizer 不删事实行、只写记忆目录）。
+- 生效于 `run` 与 `nightly`（含 `nightly --from`）；`context`/`reader`/`export`/`versions`/`estimate`
+  可正常解析但不会使用偏好（`estimate` 数值不变）。
+- 文本去首尾空白，非空时 ≤ 4,000 字符；`instructions` 与 `instructions_file` 二选一，同时设置、文件不存在/不可读/
+  非 UTF-8 或超长都会以配置错误 exit 2 明确报错。`run_config.json` 记录解析后的 `instructions` 文本与
+  `instructions_file` 路径（未设置为空串）；终端/报告只显示 `<unset>` 或 `<set: N chars>`，不倾倒长文本。
+
 常用默认值：lead 模型 `deepseek-v4-pro`；analyzer/organizer 模型 `deepseek-flash`；thinking `enabled`；
 并发上限 `64`；分组大小 `20`；run 超时 `180` 分钟；预算上限 `$5`；记忆目录 `memory_store/`；运行记录目录 `records/`；
 版本库 `memory_versions/`（保留 30 天）；nightly 状态/日志 `~/.cache/dreaming/`；context 上限 4096 字符；reader 默认 `deepseek-flash`、12 turns。

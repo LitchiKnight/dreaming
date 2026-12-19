@@ -182,12 +182,7 @@ def test_configuration_docs_match_specs():
     type_names = {"secret": "string (secret)", "str": "string", "path": "path", "int": "integer", "float": "number", "enum": "enum"}
     expected = []
     for spec in CONFIG_SPECS:
-        if spec.default is None:
-            default_text = "— (required)" if spec.sensitive else "— (auto-detect)"
-        elif isinstance(spec.default, float) and spec.default.is_integer():
-            default_text = str(int(spec.default))
-        else:
-            default_text = str(spec.default)
+        default_text = spec.default_doc()
         expected.append(
             [
                 spec.key,
@@ -256,6 +251,8 @@ def test_cli_parser_flags_match_specs():
         "thinking": "disabled",
         "versions_dir": None,
         "version_retention_days": None,
+        "instructions": None,
+        "instructions_file": None,
     }
     assert cli.parse_cli([])["max_concurrency"] is None
     with pytest.raises(SystemExit) as info:

@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+INSTRUCTIONS_MAX_CHARS = 4000
 
 
 @dataclass(frozen=True)
@@ -39,6 +40,20 @@ class ConfigSpec:
     cli_by_command: dict[str, str] | None = None
     # Extra accepted aliases for the primary CLI flag.
     cli_aliases: tuple[str, ...] = ()
+    # Maximum length in characters for string values (after trimming).
+    max_length: int | None = None
+    # Override for how the default value is shown in docs (optional/unset options).
+    default_display: str | None = None
+
+    def default_doc(self) -> str:
+        """Default value cell for docs/help."""
+        if self.default_display is not None:
+            return self.default_display
+        if self.default is None:
+            return "— (required)" if self.sensitive else "— (auto-detect)"
+        if isinstance(self.default, float) and self.default.is_integer():
+            return str(int(self.default))
+        return str(self.default)
 
     def cli_flag_for(self, command: str) -> str | None:
         """The CLI flag accepting this option for ``command`` (or None)."""
@@ -359,6 +374,45 @@ CONFIG_SPECS: tuple[ConfigSpec, ...] = (
         max_value=3650,
         commands=("run", "nightly", "versions"),
     ),
+    ConfigSpec(
+        key="instructions",
+        cli="--instructions",
+        env="DREAMING_INSTRUCTIONS",
+        kind="str",
+        default=None,
+        range_text="≤ 4,000 characters after trimming; blank = unset",
+        description=(
+            "Optional memory-owner run preferences (what to keep or emphasize and how to "
+            "organize memory). Injected only into the analyzer and organizer system "
+            "prompts; does not override the safety and quality rules. Surrounding "
+            "whitespace is trimmed; cannot be combined with instructions_file."
+        ),
+        example=(
+            "This memory helps an assistant work with one person. Organize it around "
+            "that person's goals, preferences and standing requests."
+        ),
+        max_length=INSTRUCTIONS_MAX_CHARS,
+        default_display="— (unset)",
+        commands=("run", "nightly"),
+    ),
+    ConfigSpec(
+        key="instructions_file",
+        cli="--instructions-file",
+        env="DREAMING_INSTRUCTIONS_FILE",
+        kind="path",
+        default=None,
+        range_text=(
+            "file path (UTF-8; blank file = unset; missing, unreadable or non-UTF-8 = "
+            "configuration error)"
+        ),
+        description=(
+            "Path to a UTF-8 file holding the run preferences text (trimmed; blank file "
+            "= unset; ≤ 4,000 characters). Cannot be combined with instructions."
+        ),
+        example="instructions.txt",
+        default_display="— (unset)",
+        commands=("run", "nightly"),
+    ),
 )
 
 SPECS_BY_KEY: dict[str, ConfigSpec] = {s.key: s for s in CONFIG_SPECS}
@@ -395,6 +449,8 @@ class Config:
     versions_dir: Path = field(default_factory=lambda: PROJECT_ROOT / "memory_versions")
     version_retention_days: int = 30
     node_bin: str | None = None
+    instructions: str = ""
+    instructions_file: Path | None = None
     sources: dict[str, str] = field(default_factory=dict, compare=False, repr=False)
     project_root: Path = field(default=PROJECT_ROOT, compare=False, repr=False)
 
@@ -410,18 +466,14 @@ class Config:
         }[role]
 
     def display_dict(self) -> dict[str, Any]:
-        """Effective configuration safe for terminal output and reports (secrets masked)."""
+        """Effective configuration safe for terminal output and reports (secrets masked).
+
+        Long free-form values such as ``instructions`` are summarized rather than dumped;
+        ``record_dict()`` keeps the full resolved instructions for ``run_config.json``.
+        """
         out: dict[str, Any] = {}
         for spec in CONFIG_SPECS:
-            value = getattr(self, spec.key)
-            if spec.sensitive:
-                out[spec.key] = "<redacted>" if value else "<missing>"
-            elif value is None:
-                out[spec.key] = "<auto>"
-            elif isinstance(value, Path):
-                out[spec.key] = str(value)
-            else:
-                out[spec.key] = value
+            out[spec.key] = _display_value(spec, getattr(self, spec.key))
         return out
 
     def display_items(self) -> list[tuple[str, Any, str]]:
@@ -429,16 +481,31 @@ class Config:
         rows = []
         for spec in CONFIG_SPECS:
             value = getattr(self, spec.key)
-            if spec.sensitive:
-                shown = "<redacted>" if value else "<missing>"
-            elif value is None:
-                shown = "<auto>"
-            elif isinstance(value, Path):
-                shown = str(value)
-            else:
-                shown = value
-            rows.append((spec.key, shown, self.sources.get(spec.key, "default")))
+            rows.append(
+                (spec.key, _display_value(spec, value), self.sources.get(spec.key, "default"))
+            )
         return rows
+
+    def record_dict(self) -> dict[str, Any]:
+        """Configuration recorded in ``run_config.json`` (full resolved instructions)."""
+        out = self.display_dict()
+        out["instructions"] = self.instructions or ""
+        out["instructions_file"] = str(self.instructions_file) if self.instructions_file else ""
+        return out
+
+
+def _display_value(spec: ConfigSpec, value: Any) -> Any:
+    if spec.sensitive:
+        return "<redacted>" if value else "<missing>"
+    if spec.key == "instructions":
+        return f"<set: {len(value)} chars>" if value else "<unset>"
+    if spec.key == "instructions_file":
+        return str(value) if value else "<unset>"
+    if value is None:
+        return "<auto>"
+    if isinstance(value, Path):
+        return str(value)
+    return value
 
 
 # ---------------------------------------------------------------------------
@@ -537,10 +604,18 @@ def _parse_value(spec: ConfigSpec, raw: Any, source: str, project_root: Path, er
                 errors.append(f"{label}: invalid value {raw!r}; expected one of: {allowed}.")
                 return None
             return value
+        if spec.max_length is not None and len(text) > spec.max_length:
+            errors.append(
+                f"{label}: value is {len(text):,} characters; must be at most "
+                f"{spec.max_length:,} characters."
+            )
+            return None
         return text
 
     if spec.kind == "path":
         if not text:
+            if spec.default is None:
+                return None  # optional path left blank -> unset
             errors.append(f"{label}: path must not be empty.")
             return None
         p = Path(text).expanduser()
@@ -630,6 +705,42 @@ def resolve_config(
         if parsed is not None:
             values[spec.key] = parsed
 
+    instructions_text = values.get("instructions")
+    instructions_file = values.get("instructions_file")
+    if instructions_text is not None and instructions_file is not None:
+        errors.append(
+            "instructions / instructions_file: --instructions (DREAMING_INSTRUCTIONS) "
+            "and --instructions-file (DREAMING_INSTRUCTIONS_FILE) cannot both be set; "
+            "choose one of the two."
+        )
+    elif instructions_file is not None:
+        file_label = (
+            f"instructions_file: {_source_names(SPECS_BY_KEY['instructions_file'])} "
+            f"(from {sources.get('instructions_file', 'default')})"
+        )
+        try:
+            raw_file_text = instructions_file.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            errors.append(f"{file_label}: file not found: {instructions_file}.")
+        except UnicodeDecodeError as exc:
+            errors.append(
+                f"{file_label}: file is not valid UTF-8 ({instructions_file}): {exc}."
+            )
+        except OSError as exc:
+            errors.append(
+                f"{file_label}: could not read file {instructions_file}: {exc}."
+            )
+        else:
+            file_text = raw_file_text.strip()
+            if len(file_text) > INSTRUCTIONS_MAX_CHARS:
+                errors.append(
+                    f"{file_label}: file content is {len(file_text):,} characters; must "
+                    f"be at most {INSTRUCTIONS_MAX_CHARS:,} characters."
+                )
+            elif file_text:
+                values["instructions"] = file_text
+                sources["instructions"] = sources.get("instructions_file", "default")
+
     base_url = values.get("base_url")
     if isinstance(base_url, str) and base_url:
         if not re.match(r"^https?://[^\s/]+", base_url):
@@ -664,6 +775,8 @@ def resolve_config(
         versions_dir=values["versions_dir"],
         version_retention_days=values["version_retention_days"],
         node_bin=values.get("node_bin"),
+        instructions=values.get("instructions") or "",
+        instructions_file=values.get("instructions_file"),
         sources=sources,
         project_root=project_root,
     )

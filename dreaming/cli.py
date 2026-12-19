@@ -35,7 +35,8 @@ def _add_config_flags(
         for alias in spec.cli_aliases_for(command):
             if alias not in flags:
                 flags.append(alias)
-        default_text = f"default: {spec.default}; range: {spec.range_text}"
+        default_shown = spec.default if spec.default is not None else "unset"
+        default_text = f"default: {default_shown}; range: {spec.range_text}"
         kwargs: dict[str, Any] = {
             "dest": spec.key,
             "metavar": spec.key.upper(),

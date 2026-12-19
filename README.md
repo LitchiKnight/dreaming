@@ -14,9 +14,14 @@
 - **Python ≥ 3.11**（本机在 3.14.6 验证）
 - **Node.js ≥ 22**（本机在 v26.4.0 验证）—— 用于在受限沙箱里执行 lead 写的 JavaScript workflow 脚本。
   引擎使用 `node --permission --allow-fs-read=<bridge> --disallow-code-generation-from-strings --max-old-space-size=128`
-  以及 `vm` 上下文（禁用字符串/WASM 代码生成）。启动时会检查 `node` 版本；也可通过统一配置项 `DREAMING_NODE_BIN`
-  （环境变量或 `.env`，见 [docs/configuration.md](docs/configuration.md)）指定 Node 可执行文件路径；未设置时自动探测
-  `PATH` 上的 `node` 及常见安装路径。
+  以及 `vm` 上下文（禁用字符串/WASM 代码生成）。也可通过统一配置项 `DREAMING_NODE_BIN`
+  （环境变量或 `.env`，见 [docs/configuration.md](docs/configuration.md)）指定 Node 可执行文件路径或命令名；未设置时自动探测
+  `PATH` 上的 `node` 及常见安装路径。**配置解析阶段不检查该二进制是否存在或版本是否满足**；解析与版本检查发生在首个
+  workflow run 启动沙箱时：若找不到可用的 Node.js（或版本 < 22），引擎抛出 `SandboxError`（错误文本清晰并指向
+  `DREAMING_NODE_BIN`），该错误经 `start_workflow` 工具结果返回 lead → lead 报 0 处理 → 编排器重试一次 → 最终以退出码 1 结束。
+  错误文本记录在 `report.json` 的 `engine.runs[].error`、`workflow_scripts.json`（`error`）以及 `lead_conversation.json`
+  的 `start_workflow` 工具结果消息中；终端 `Problems` 只显示通用失败行（如 lead 未启动 workflow run、lead 报 0 处理、
+  缺少分析结果、organizer 未完成），不会直接显示该 `SandboxError` 行。
 - 不需要 Docker（也不提供 Dockerfile；本机直接运行即可）。若要在容器中运行，需要同时提供 Python ≥3.11 与 Node.js ≥22。
 - 已安装的 Python 包：`openai>=2.0,<3`；测试需要 `pytest`。
 
@@ -40,7 +45,8 @@ python3 -m pip install -r requirements.txt
 
    也可以直接用环境变量：`export DEEPSEEK_API_KEY=...`。
 
-2. 配置优先级：**CLI 参数 > 环境变量 > 项目根目录 `.env` > 默认值**；启动时校验类型与范围，非法值打印清晰错误并以退出码 2 结束。
+2. 配置优先级：**CLI 参数 > 环境变量 > 项目根目录 `.env` > 默认值**；启动时校验类型与范围，非法值打印清晰错误并以退出码 2 结束
+   （`DREAMING_NODE_BIN` 指向的二进制是否存在/版本是否达标不在配置阶段校验，而是在首个 workflow run 启动沙箱时报错，见上）。
 3. 完整的配置参考（逐项说明、默认值、范围、示例与常见场景）见 **[docs/configuration.md](docs/configuration.md)**。
 
 常用默认值：lead 模型 `deepseek-v4-pro`；analyzer/organizer 模型 `deepseek-flash`；thinking `enabled`；
@@ -208,7 +214,9 @@ docs/configuration.md            # 配置参考（逐项 + 场景示例）
 - 每个 agent 会话有 turn 上限（analyzer 50、organizer 80），超过时该线程以失败记录（原因 `agent did not finish within N turns`），不中断其他线程；turn 上限不在配置表中暴露。
 - 输入上限沿用 cookbook：单次 ≤500 个文件；更多请分批运行到同一记忆目录。空文件、非支持扩展名、目录会被跳过并说明。
 - 夜间 cron、git 版本审计、使用记忆的消费方示例属于 PRD Phase 2，本项目未实现（仅预留了清晰的 CLI 与记录结构）。
-- 不提供 Docker 镜像；需要本机同时有 Python ≥3.11 与 Node.js ≥22。
+- 不提供 Docker 镜像；需要本机同时有 Python ≥3.11 与 Node.js ≥22。`DREAMING_NODE_BIN` 配置的二进制缺失或版本 < 22
+  不会在配置校验阶段报错（exit 2），而是在首个 workflow run 启动沙箱时以 `SandboxError` 失败，经 lead 报 0、重试一次后以退出码 1 结束；
+  错误文本见 `report.json` 的 `engine.runs[].error`、`workflow_scripts.json` 与 `lead_conversation.json`，终端 `Problems` 只显示通用失败行。
 - 本项目只面向单机单用户；记忆目录的并发安全是进程内锁 + 原子写（不跨进程）。
 
 ## 来源与致谢

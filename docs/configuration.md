@@ -12,9 +12,12 @@ left at its default. This page is the full reference; a test
 
 - The `.env` file is `<project root>/.env` (ignored by git; copy `.env.example` to start).
 - Environment variables win over `.env`; a CLI flag wins over both.
-- Values are validated at startup. An invalid or out-of-range value, or a missing required
-  value, prints a clear error naming the option and exits with code **2** — nothing is
-  silently replaced by a default and no API request is made.
+- Values are validated for type and range at startup. An invalid or out-of-range value, or
+  a missing required value, prints a clear error naming the option and exits with code
+  **2** — nothing is silently replaced by a default and no API request is made. (The
+  `node_bin` binary's existence and version are not checked during configuration
+  validation; that check happens when the first workflow run starts its sandbox — see
+  `node_bin` below.)
 - Relative paths are resolved against the project root (the directory containing
   `run_dream.py`), not the current working directory.
 - The effective configuration is printed (with `DEEPSEEK_API_KEY` shown as `<redacted>`)
@@ -58,9 +61,23 @@ left at its default. This page is the full reference; a test
 - **node_bin**: Node.js (v22 or newer) executable used to run workflow scripts in the
   sandbox. Unset (the default) auto-detects: a configured value is used first, then
   `node` on `PATH`, then common install locations (`/opt/homebrew/bin/node`,
-  `/usr/local/bin/node`, `/usr/bin/node`). A configured but missing binary is a clear
-  startup error. It is read like every other option (environment or project `.env`;
-  there is no CLI flag), and it is listed in the effective configuration of every run.
+  `/usr/local/bin/node`, `/usr/bin/node`). The configured value is validated only as a
+  non-empty string during configuration parsing — its existence is **not** checked there
+  (a missing binary does not fail configuration validation and does not exit 2). Instead,
+  the binary is resolved and its version checked when the first workflow run starts its
+  sandbox: if it is missing or is not Node.js v22 or newer, the engine raises a
+  `SandboxError` with a clear message pointing at `DREAMING_NODE_BIN`, which is returned
+  to the lead as the `start_workflow` tool result. The lead then reports 0 transcripts
+  processed, the orchestrator asks it once to retry the run, and after that second
+  failure the run exits with code **1**. The `SandboxError` text is recorded in
+  `report.json` under `engine.runs[].error`, in `workflow_scripts.json` (`error`), and in
+  `lead_conversation.json` (the `start_workflow` tool-result messages in the
+  conversation). The terminal `Problems` list shows only the generic failure lines (for
+  example "the lead agent did not start a workflow run", "lead reported 0 transcripts
+  processed (...)", missing inputs / no analyzer thread ran, "memory-organizer did not
+  complete") rather than the `SandboxError` line itself. It is read like every other
+  option (environment or project `.env`; there is no CLI flag), and it is listed in the
+  effective configuration of every run.
 - **max_concurrency**: controls how many agent threads run at once inside a workflow run
   (DeepSeek's own concurrency limits are far higher: 2500 for flash, 500 for pro). Threads
   beyond the limit queue; the run report records the maximum concurrency actually
@@ -109,6 +126,11 @@ DREAMING_NODE_BIN=/opt/homebrew/bin/node python run_dream.py
 # or in .env:
 # DREAMING_NODE_BIN=/opt/homebrew/bin/node
 ```
+
+A configured binary is not checked during configuration parsing; if it is missing or is
+not Node.js v22 or newer, the first workflow run fails when its sandbox starts (clear
+`SandboxError` pointing at `DREAMING_NODE_BIN`, recorded in the run records; lead reports
+0 processed, one retry is attempted, then exit 1 — see `node_bin` above).
 
 ### Run transcripts in groups of 5
 

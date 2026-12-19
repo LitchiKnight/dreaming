@@ -42,6 +42,13 @@ left at its default. This page is the full reference; a test
 | run_timeout_minutes | --run-timeout-minutes | DREAMING_RUN_TIMEOUT_MINUTES | integer | 180 | 1–1440 | Timeout in minutes for one workflow run; on timeout the sandbox process is terminated and queued or running threads are cancelled. | 180 |
 | budget_usd | --budget-usd | DREAMING_BUDGET_USD | number | 5 | > 0 and ≤ 10000 | Estimated-cost ceiling in USD for the whole run (lead + all agent threads). No new LLM request is sent once the estimated cost reaches it. | 5 |
 | thinking | --thinking | DREAMING_THINKING | enum | enabled | enabled \| disabled | DeepSeek thinking mode for every request. With tools, reasoning_content is sent back with the assistant history; disabled lowers cost. | enabled |
+| context_max_chars | context: --max-chars; reader: --inject-max-chars | DREAMING_CONTEXT_MAX_CHARS | integer | 4096 | 512–1,000,000 | Maximum length in characters of the memory context text built by `context` (`--max-chars`) and injected into the reader system prompt (`--inject-max-chars`). The whole output always stays within the limit. | 4096 |
+| reader_model | --reader-model | DREAMING_READER_MODEL | string | deepseek-flash | non-empty model name | Model for the read-only `reader` project-assistant session. | deepseek-flash |
+| reader_max_turns | --reader-max-turns | DREAMING_READER_MAX_TURNS | integer | 12 | 1–100 | Maximum model turns for the `reader` session (CLI alias: --max-turns); when the reader has not answered by then it fails with exit code 1. | 12 |
+| nightly_state_file | --nightly-state-file | DREAMING_NIGHTLY_STATE_FILE | path | ~/.cache/dreaming/nightly.json | file path (written 0600, atomic) | State file for `nightly`: remembers the last successful run start (window since), status and exit code. Created on first non-dry run; a corrupt file is a configuration error (exit 2). | ~/.cache/dreaming/nightly.json |
+| nightly_log_dir | --nightly-log-dir | DREAMING_NIGHTLY_LOG_DIR | path | ~/.cache/dreaming/nightly | directory path (created 0700; log files 0600) | Directory for `nightly` run logs (one <UTC timestamp>.log per non-dry run, never pruned automatically; may contain transcript/memory excerpts). | ~/.cache/dreaming/nightly |
+| versions_dir | --versions-dir | DREAMING_VERSIONS_DIR | path | memory_versions | directory path (relative paths resolve against the project root; git-ignored) | Memory version store directory: content-addressed blobs, versions.jsonl records/snapshots, audit.jsonl and a lock file. | memory_versions |
+| version_retention_days | --version-retention-days | DREAMING_VERSION_RETENTION_DAYS | integer | 30 | 1–3650 | Days to keep memory versions; older version records and unreferenced blobs are pruned at the end of every run and on every `versions` command. | 30 |
 
 ## Notes on specific options
 
@@ -93,6 +100,76 @@ left at its default. This page is the full reference; a test
   **4**, and the memory snapshot and records already produced are kept.
 - **records_dir** and **memory_dir** are excluded from git via `.gitignore`; transcripts
   and memory files can contain sensitive material.
+
+- **context_max_chars**: shared by `context --max-chars` (limit for the printed context
+  text) and `reader --inject-max-chars` (limit for the injected `## Memory index (injected)`
+  section). The output is deterministic (no timestamps) and always at most this many
+  characters, including the header and truncation note; truncation keeps whole lines only.
+- **reader_model / reader_max_turns**: the reader session uses `reader_model` and fails
+  with exit 1 after `reader_max_turns` turns without an answer. `--max-turns` is accepted
+  as an alias of `--reader-max-turns`.
+- **nightly_state_file**: JSON `dreaming.nightly_state/v1` (0600, atomic write). A
+  successful night (exit 0, including "nothing to distill") sets `last_run` to that run's
+  start time; any failure (including budget exit 4 and input errors) keeps `last_run`
+  unchanged so the next night retries the same window. A corrupt/unparseable/wrong-schema
+  state file is a configuration error (exit 2) and is never silently reset.
+- **nightly_log_dir**: one `<UTC timestamp>.log` per non-dry-run `nightly` call, mode 0600
+  in a 0700 directory (window, redacted effective config, stdout/stderr, exit code, records
+  directory). Logs are not pruned automatically and may contain transcript/memory excerpts.
+- **versions_dir / version_retention_days**: memory version store (git-ignored). Every
+  run captures `write`/`edit`/`create` operations and placeholder `delete`s plus a
+  `baseline` snapshot when the memory directory already had files; every `versions`
+  command and the end of every run prune versions older than `version_retention_days`
+  (default 30) and unreferenced blobs.
+- **Offline commands**: `context`, `versions *`, `export`, `estimate` and
+  `nightly --dry-run` do not require `DEEPSEEK_API_KEY`, make no network requests and
+  call no LLM. `run`, `reader` and non-dry-run `nightly` still require the key (exit 2).
+- **CLI flags per command**: the table above lists the primary CLI flags. `run` and
+  `nightly` accept `--base-url`, `--transcripts`, `--memory-dir`, `--records-dir`,
+  `--max-concurrency`, `--group-size`, `--run-timeout-minutes`, `--budget-usd`,
+  `--thinking`, `--versions-dir`, `--version-retention-days`; `nightly` also accepts
+  `--nightly-state-file`, `--nightly-log-dir`; `estimate` accepts `--transcripts` and
+  `--budget-usd`; `context` accepts `--memory-dir`, `--max-chars`; `reader` accepts
+  `--base-url`, `--memory-dir`, `--budget-usd`, `--thinking`, `--reader-model`,
+  `--reader-max-turns`, `--inject-max-chars`; `versions` accepts `--versions-dir`,
+  `--version-retention-days`, `--memory-dir`, `--records-dir`.
+- **pre-run estimate gate**: before creating any record/memory directory or calling the
+  LLM, `run` (and `nightly` with candidates) estimates cost from transcript sizes (formula
+  in README). If the estimate exceeds `--budget-usd`, the command prints the estimate and
+  exits **4** without creating anything (for `nightly`, the state file and log are still
+  updated to record the failed attempt). `estimate` runs the same calculation with no
+  side effects.
+
+## Subcommand-level options
+
+These options belong to one command and are not in `CONFIG_SPECS` (no environment
+variables or `.env` entries):
+
+| Command | Option | Meaning |
+| --- | --- | --- |
+| `context` | `--max-chars N` | Context length limit in characters (maps to `context_max_chars`, default 4096). |
+| `context` | `--out FILE` | Write the context text to FILE atomically with mode 0600 instead of stdout. |
+| `reader` | `--question Q` | Required question for the reader (non-empty). |
+| `reader` | `--max-turns N` | Alias of `--reader-max-turns`. |
+| `reader` | `--no-inject` | Do not inject the memory index context into the system prompt. |
+| `nightly` | `--since ISO` | Window start for this run only (not persisted; do not put it in crontab). |
+| `nightly` | `--from SOURCE` / `--source PATH` | Built-in export source and path; must be given together and cannot be combined with `--transcripts`. |
+| `nightly` | `--dry-run` | Print the window and candidates / sessions to export; writes nothing, calls no LLM, needs no key. |
+| `export` | `--from SOURCE` | Source adapter name (MVP: `claude-code`); unknown source exits 2. |
+| `export` | `--source PATH` | Source file or directory (directories are searched recursively for `.jsonl`). |
+| `export` | `--out DIR` | Output directory (0700; transcript files 0600; `export_manifest.json`). |
+| `export` | `--since ISO` | Only export sessions whose last activity is >= ISO time (whole session kept). |
+| `export` | `--settle-seconds N` | Skip files whose mtime is less than N seconds old (skip reason `still-active`). |
+| `versions list` | `--limit N` | Maximum entries to show (default 20). |
+| `versions list` / `versions show` | `--file PATH` | Filter `list` by file or show that file's content/diff in `show`. |
+| `versions list` | `--json` | Print version records as JSON. |
+| `versions show` / `versions diff` / `versions restore` | `VERSION-ID` / `V1 [V2]` | Version id (or unique id prefix). For `diff`, omitting `V2` compares against the current memory directory. |
+| `versions restore` | `--yes` | Skip interactive confirmation (required when stdin is not a TTY; otherwise exit 2). |
+| `versions redact` | `--secret-file PATH` | File with one literal secret per line (preferred; keeps secrets out of shell history). |
+| `versions redact` | `--secret STRING` | One literal secret string (mutually exclusive with `--secret-file`). |
+| `versions redact` | `--replacement TEXT` | Replacement text (default `[REDACTED]`). |
+| `versions redact` | `--include-records` | Also redact `records/*/memory_before` and `memory_after` snapshot copies. |
+| `estimate` | (run input/budget options) | Accepts `--transcripts`, `--budget-usd` and the model environment variables; no side effects. |
 
 ## Scenario examples
 
@@ -162,6 +239,47 @@ python run_dream.py \
 python run_dream.py --run-timeout-minutes 30
 ```
 
+### Use memory in a consumer agent (`context` / `reader`, offline)
+
+```bash
+python run_dream.py context --max-chars 4096 > memory_context.txt
+python run_dream.py context --out /tmp/memory_context.txt
+DREAMING_CONTEXT_MAX_CHARS=2048 python run_dream.py reader --question "What do we know about tidewick?" --no-inject
+```
+
+### Nightly incremental runs (`nightly` + crontab)
+
+```bash
+python run_dream.py nightly --dry-run
+python run_dream.py nightly --since 2026-12-01T00:00:00Z
+python run_dream.py nightly --from claude-code --source ~/.claude/projects
+0 1 * * * cd ~/orca/projects/dreaming && python3 run_dream.py nightly >> ~/.cache/dreaming/nightly/cron.log 2>&1
+```
+
+### Export transcripts (`export`, offline)
+
+```bash
+python run_dream.py export --from claude-code --source ~/.claude/projects --out /tmp/exported --since 2026-12-19T00:00:00Z
+python run_dream.py --transcripts /tmp/exported --memory-dir /tmp/memory --records-dir /tmp/records
+```
+
+### Audit, restore and redact memory versions (`versions`, offline)
+
+```bash
+python run_dream.py versions list --limit 20
+python run_dream.py versions show <version-id>
+python run_dream.py versions diff <v1> <v2>
+python run_dream.py versions restore <version-id> --yes
+python run_dream.py versions redact --secret-file ~/.secrets.txt
+```
+
+### Estimate cost without running (`estimate`, offline)
+
+```bash
+python run_dream.py estimate
+python run_dream.py estimate --budget-usd 0.20
+```
+
 ## `.env` example
 
 Copy `.env.example` to `.env` (git-ignored) and fill in your key:
@@ -175,6 +293,13 @@ DEEPSEEK_API_KEY=your-deepseek-api-key
 # DREAMING_GROUP_SIZE=20
 # DREAMING_THINKING=enabled
 # DREAMING_NODE_BIN=/opt/homebrew/bin/node
+# DREAMING_CONTEXT_MAX_CHARS=4096
+# DREAMING_READER_MODEL=deepseek-flash
+# DREAMING_READER_MAX_TURNS=12
+# DREAMING_NIGHTLY_STATE_FILE=~/.cache/dreaming/nightly.json
+# DREAMING_NIGHTLY_LOG_DIR=~/.cache/dreaming/nightly
+# DREAMING_VERSIONS_DIR=memory_versions
+# DREAMING_VERSION_RETENTION_DAYS=30
 ```
 
 ## Exit codes
@@ -184,8 +309,8 @@ DEEPSEEK_API_KEY=your-deepseek-api-key
 | 0 | Run succeeded: lead JSON parsed, every transcript analyzed by an analyzer thread, organizer completed, no fatal reconciliation difference. When all structural checks pass, a self-reported `index_entries` count that differs from the real `_index.md` entry count is downgraded to a non-fatal warning and the run still exits 0. |
 | 1 | Run failed: analyzer failure, organizer not completed, lead reported 0 processed (after one retry), engine run error, unparseable lead JSON, a fatal reconciliation difference (including lead `index_entries` != organizer's return, `organized`/`failures`/`inputs_processed` mismatches, or any index difference while structural checks fail), or no workflow run started. |
 | 2 | Configuration error (missing API key, invalid value, out of range, bad CLI usage). |
-| 3 | Input validation error (missing transcript directory, unsafe file name, empty directory, more than 500 files). No records or memory directory are created. |
-| 4 | Budget exceeded: estimated cost reached `--budget-usd`; no new LLM requests were sent; completed memory and snapshots are kept. |
+| 3 | Input validation error (missing transcript directory, unsafe file name, empty directory, more than 500 files; for `context`/`reader` a missing memory directory or `_index.md`; for `export` a missing source; for `versions` a missing version/file/memory directory). For `run`, no records or memory directory are created. |
+| 4 | Budget exceeded: either the pre-run estimate exceeded `--budget-usd` (nothing created, no LLM request sent; `estimate` also exits 4) or the estimated cost reached the budget during the run (no new LLM requests were sent; completed memory and snapshots are kept). |
 
 ### Reconciliation warnings
 

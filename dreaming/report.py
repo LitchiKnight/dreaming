@@ -7,6 +7,7 @@ import sys
 from typing import Any, TextIO
 
 from .config import Config
+from .estimate import format_estimate_lines
 
 
 def format_usd(amount: float) -> str:
@@ -43,6 +44,39 @@ def _usage_row(label: str, usage: dict[str, Any] | None) -> str:
         f"output={usage.get('completion_tokens', 0):>7} "
         f"(reasoning {usage.get('reasoning_tokens', 0)}) "
         f"cost={format_usd(float(usage.get('estimated_cost_usd', 0.0) or 0.0))}"
+    )
+
+
+def print_estimate_vs_actual(report: dict[str, Any], out: TextIO | None = None) -> None:
+    """Print the pre-run estimate next to the actual usage/cost by role."""
+    out = out or sys.stdout
+    est = report.get("estimate")
+    if not est:
+        return
+    costs = est.get("cost_usd") or {}
+    usage = report.get("usage") or {}
+    by_role = usage.get("by_role") or {}
+    total_usage = usage.get("total") or {}
+    rows = [
+        ("analyzers", float(costs.get("analyzers", 0.0) or 0.0), by_role.get("analyzer", {})),
+        ("organizer", float(costs.get("organizer", 0.0) or 0.0), by_role.get("organizer", {})),
+        ("lead", float(costs.get("lead", 0.0) or 0.0), by_role.get("lead", {})),
+        ("total", float(costs.get("total", 0.0) or 0.0), total_usage),
+    ]
+    print("Estimated cost vs actual usage (DeepSeek list prices):", file=out)
+    for label, estimated, actual_usage in rows:
+        actual = float((actual_usage or {}).get("estimated_cost_usd", 0.0) or 0.0)
+        print(
+            f"  {label:<10} estimated={format_usd(estimated)} actual={format_usd(actual)} "
+            f"(actual tokens: input={(actual_usage or {}).get('prompt_tokens', 0)} "
+            f"output={(actual_usage or {}).get('completion_tokens', 0)})",
+            file=out,
+        )
+    print(
+        f"Estimate details: {est.get('files', 0)} transcript(s), "
+        f"{est.get('total_bytes', 0):,} bytes, pricing period={est.get('pricing_period')}, "
+        f"budget=${float(est.get('budget_usd', 0.0)):.2f}, within_budget={est.get('within_budget')}",
+        file=out,
     )
 
 
@@ -170,6 +204,17 @@ def print_summary(report: dict[str, Any], out: TextIO | None = None) -> None:
     )
     for note in usage.get("notes", []) or []:
         print(f"  note: {note}", file=out)
+    print_estimate_vs_actual(report, out)
+    versions = report.get("versions")
+    if versions is not None:
+        print(
+            f"Memory versions: captured={versions.get('captured', 0)} "
+            f"pruned_versions={versions.get('pruned_versions', 0)} "
+            f"pruned_blobs={versions.get('pruned_blobs', 0)} "
+            f"first_id={versions.get('first_id') or '-'} "
+            f"last_id={versions.get('last_id') or '-'}",
+            file=out,
+        )
     print(f"Total duration: {format_seconds(report.get('duration_s', 0.0))}", file=out)
     problems = report.get("problems", [])
     if problems:
@@ -365,6 +410,60 @@ def render_markdown(report: dict[str, Any]) -> str:
         + f"- Budget: ${usage.get('budget_usd', 0):g}; budget exceeded: {usage.get('budget_exceeded')}\n"
         + "- Peak hours: 01:00-04:00 and 06:00-10:00 UTC, Monday-Friday (DeepSeek list prices).\n"
     )
+
+    est = report.get("estimate")
+    if est:
+        est_costs = est.get("cost_usd") or {}
+        by_role = usage.get("by_role") or {}
+        est_rows = []
+        for label, role_key, cost_key in (
+            ("analyzers", "analyzer", "analyzers"),
+            ("organizer", "organizer", "organizer"),
+            ("lead", "lead", "lead"),
+        ):
+            actual_row = by_role.get(role_key) or {}
+            est_rows.append(
+                (
+                    label,
+                    format_usd(float(est_costs.get(cost_key, 0.0) or 0.0)),
+                    format_usd(float(actual_row.get("estimated_cost_usd", 0.0) or 0.0)),
+                    actual_row.get("prompt_tokens", 0),
+                    actual_row.get("completion_tokens", 0),
+                )
+            )
+        est_rows.append(
+            (
+                "total",
+                format_usd(float(est_costs.get("total", 0.0) or 0.0)),
+                format_usd(float(total.get("estimated_cost_usd", 0.0) or 0.0)),
+                total.get("prompt_tokens", 0),
+                total.get("completion_tokens", 0),
+            )
+        )
+        most = est.get("most_expensive_file") or {}
+        pages = [
+            "## Pre-run cost estimate vs actual usage\n",
+            f"- Pricing period: **{est.get('pricing_period')}** (at {est.get('pricing_time')})\n"
+            f"- Files: {est.get('files', 0)} ({est.get('total_bytes', 0):,} bytes); "
+            f"approximate tokens: {int(est.get('approx_tokens', 0) or 0):,}\n"
+            f"- Most expensive file: {most.get('name') or '—'} "
+            f"({format_usd(float(most.get('cost_usd', 0.0) or 0.0))})\n"
+            f"- Budget: ${float(est.get('budget_usd', 0.0)):.2f}; within budget: **{est.get('within_budget')}**\n"
+            "\n"
+            + _md_table(est_rows, ("Role", "Estimated cost", "Actual cost", "Actual input", "Actual output")),
+            "\nEstimate text:\n\n```text\n" + "\n".join(format_estimate_lines(est)) + "\n```",
+        ]
+        sections.append("".join(pages))
+
+    versions = report.get("versions")
+    if versions is not None:
+        sections.append(
+            "## Memory versions\n\n"
+            f"- Captured in this run: {versions.get('captured', 0)}\n"
+            f"- First / last version id: {versions.get('first_id') or '—'} / {versions.get('last_id') or '—'}\n"
+            f"- Pruned versions (retention): {versions.get('pruned_versions', 0)}\n"
+            f"- Pruned orphan blobs: {versions.get('pruned_blobs', 0)}"
+        )
 
     problems = report.get("problems", [])
     warnings = report.get("warnings") or rec.get("warnings") or []

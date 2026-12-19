@@ -28,9 +28,55 @@ def slugs_for(rel_path: Path | str) -> set[str]:
 
 
 class MemoryStore:
-    def __init__(self, root: Path | str):
+    def __init__(self, root: Path | str, version_store=None):
         self.root = Path(root).resolve()
         self.lock = threading.RLock()
+        # Optional VersionStore + current run id; when absent no versions are recorded
+        # and every existing behaviour is unchanged.
+        self.version_store = version_store
+        self.version_run_id: str | None = None
+
+    # -- memory version capture hooks (no-ops when no VersionStore is attached) ----
+
+    def ensure_version_baseline(self):
+        """Record a ``baseline`` snapshot if a version store is attached, it has no
+        snapshot yet, and the memory directory already holds files."""
+        if self.version_store is None:
+            return None
+        with self.lock:
+            return self.version_store.ensure_baseline(self.root)
+
+    def record_change(
+        self,
+        path: Path | str,
+        action: str,
+        before_text: str | None,
+        after_text: str | None,
+        *,
+        context: dict | None = None,
+        reason: str = "",
+        summary: str = "",
+    ):
+        """Record one memory-file operation in the attached version store (if any).
+
+        Never changes tool results or file contents; returns the version record or None.
+        """
+        if self.version_store is None:
+            return None
+        ctx = context or {}
+        with self.lock:
+            rel = Path(path).resolve().relative_to(self.root).as_posix()
+            return self.version_store.capture_change(
+                rel_path=rel,
+                action=action,
+                before_text=before_text,
+                after_text=after_text,
+                run_id=ctx.get("run_id") or self.version_run_id or "",
+                agent=ctx.get("agent") or "unknown",
+                thread_id=ctx.get("thread_id"),
+                reason=reason,
+                summary=summary,
+            )
 
     def ensure(self) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
@@ -149,7 +195,9 @@ class MemoryStore:
         """Delete one-line ``MOVED TO [[slug]]`` placeholder files whose target exists.
 
         Returns (deleted, left). Files whose target does not exist are left in place and
-        reported in ``left``; the caller records both lists.
+        reported in ``left``; the caller records both lists. Deletions are recorded as
+        ``delete`` versions (reason ``placeholder-cleanup``) when a version store is
+        attached.
         """
         with self.lock:
             files = self.memory_files_excluding_index()
@@ -175,9 +223,23 @@ class MemoryStore:
                     left.append({"file": rel, "target": target, "reason": "missing target"})
                     continue
                 try:
+                    raw_before = path.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    raw_before = None
+                self.ensure_version_baseline()
+                try:
                     path.unlink()
                 except OSError as exc:
                     left.append({"file": rel, "target": target, "reason": f"could not delete: {exc}"})
                 else:
+                    self.record_change(
+                        path,
+                        "delete",
+                        raw_before,
+                        None,
+                        context={"run_id": self.version_run_id, "agent": "orchestrator"},
+                        reason="placeholder-cleanup",
+                        summary=f"MOVED TO [[{target}]] placeholder removed",
+                    )
                     deleted.append({"file": rel, "target": target})
             return deleted, left

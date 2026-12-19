@@ -120,6 +120,71 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
 ]
 
+READER_TOOL_NAMES = ("read", "glob", "grep")
+
+READER_TOOLS: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "read",
+            "description": (
+                "Read a text file from the memory directory with line numbers. Use offset "
+                "(1-based first line) and limit (max lines, default 2000) to page through "
+                "long files. Read-only access to the memory directory only."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "File path (absolute, or relative to the memory directory)."},
+                    "offset": {"type": "integer", "description": "1-based first line to read (default 1)."},
+                    "limit": {"type": "integer", "description": "Maximum number of lines to return (default 2000)."},
+                },
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "glob",
+            "description": (
+                "List files in the memory directory matching a glob pattern (supports *, ?, "
+                "[..] and **), for example '**/*.md' or 'tidewick*'. Returns absolute paths."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "pattern": {"type": "string", "description": "Glob pattern relative to the search root."},
+                    "path": {"type": "string", "description": "Directory to search (default: the memory directory)."},
+                },
+                "required": ["pattern"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "grep",
+            "description": (
+                "Search memory file contents with a regular expression. Returns matching "
+                "lines as 'path:line: text'. Read-only, memory directory only."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "pattern": {"type": "string", "description": "Regular expression to search for."},
+                    "path": {"type": "string", "description": "File or directory to search (default: the memory directory)."},
+                    "glob": {"type": "string", "description": "Only search files matching this glob on the file name (e.g. '*.md')."},
+                    "ignore_case": {"type": "boolean", "description": "Case-insensitive search (default false)."},
+                    "context": {"type": "integer", "description": "Lines of context before and after each match (default 0)."},
+                    "head_limit": {"type": "integer", "description": "Maximum number of matching lines to return (default 200)."},
+                },
+                "required": ["pattern"],
+            },
+        },
+    },
+]
+
 
 class ToolError(Exception):
     """A tool-level error returned to the model as text."""
@@ -134,9 +199,17 @@ def _is_int(value: Any) -> bool:
 
 
 class PathSandbox:
-    def __init__(self, memory_dir: Path | str, transcripts_dir: Path | str):
+    def __init__(self, memory_dir: Path | str, transcripts_dir: Path | str | None = None):
         self.memory_root = Path(os.path.realpath(str(memory_dir)))
-        self.transcripts_root = Path(os.path.realpath(str(transcripts_dir)))
+        self.transcripts_root = (
+            Path(os.path.realpath(str(transcripts_dir))) if transcripts_dir is not None else None
+        )
+
+    def allows(self, real: Path) -> bool:
+        """True when a realpath is inside one of this sandbox's roots."""
+        if _within(real, self.memory_root):
+            return True
+        return self.transcripts_root is not None and _within(real, self.transcripts_root)
 
     def resolve(self, raw_path: Any, *, write: bool = False) -> tuple[Path, str]:
         if not isinstance(raw_path, str) or not raw_path.strip():
@@ -145,22 +218,31 @@ class PathSandbox:
             raise ToolError("path contains a NUL byte.")
         p = Path(raw_path.strip())
         if ".." in p.parts:
+            where = (
+                f"the memory directory ({self.memory_root}) or the transcript directory"
+                if self.transcripts_root is not None
+                else f"the memory directory ({self.memory_root})"
+            )
             raise ToolError(
-                f"path traversal ('..') is not allowed: {raw_path!r}. Use a path inside "
-                f"the memory directory ({self.memory_root}) or the transcript directory."
+                f"path traversal ('..') is not allowed: {raw_path!r}. Use a path inside {where}."
             )
         if not p.is_absolute():
             p = self.memory_root / p
         real = Path(os.path.realpath(str(p)))
         if _within(real, self.memory_root):
             area = "memory"
-        elif _within(real, self.transcripts_root):
+        elif self.transcripts_root is not None and _within(real, self.transcripts_root):
             area = "transcripts"
         else:
+            if self.transcripts_root is not None:
+                allowed = (
+                    f"(memory: {self.memory_root}; transcripts, read-only: {self.transcripts_root})"
+                )
+            else:
+                allowed = f"(memory, read-only: {self.memory_root})"
             raise ToolError(
                 f"access denied: {raw_path!r} resolves to {real}, which is outside the "
-                f"allowed directories (memory: {self.memory_root}; transcripts, read-only: "
-                f"{self.transcripts_root})."
+                f"allowed directories {allowed}."
             )
         if write:
             if area == "transcripts":
@@ -173,27 +255,56 @@ class PathSandbox:
 
 
 class ToolBox:
-    def __init__(self, store: MemoryStore, transcripts_dir: Path | str):
+    def __init__(
+        self,
+        store: MemoryStore,
+        transcripts_dir: Path | str | None = None,
+        *,
+        read_only: bool = False,
+        allowed_tools: tuple[str, ...] | None = None,
+    ):
         self.store = store
         self.sandbox = PathSandbox(store.root, transcripts_dir)
+        self.read_only = read_only
+        if allowed_tools is None:
+            if read_only:
+                allowed_tools = ("read", "glob", "grep")
+            elif transcripts_dir is None:
+                allowed_tools = ("read", "glob", "grep")
+            else:
+                allowed_tools = TOOL_NAMES
+        if read_only or transcripts_dir is None:
+            allowed_tools = tuple(n for n in allowed_tools if n in ("read", "glob", "grep"))
+        self.allowed_tools = tuple(allowed_tools)
 
-    def execute(self, name: str, args: Any) -> str:
+    def execute(self, name: str, args: Any, *, context: dict[str, Any] | None = None) -> str:
         """Run a tool by name; always returns text (errors are returned, never raised)."""
         try:
             if not isinstance(args, dict):
                 raise ToolError(f"arguments for tool {name!r} must be a JSON object.")
+            if name not in self.allowed_tools:
+                if name in TOOL_NAMES:
+                    raise ToolError(
+                        f"tool {name!r} is not available in this session; available tools: "
+                        f"{', '.join(self.allowed_tools)}."
+                    )
+                raise ToolError(
+                    f"unknown tool {name!r}; available tools: {', '.join(self.allowed_tools)}."
+                )
             with self.store.lock:
                 if name == "read":
                     return self._read(args)
                 if name == "write":
-                    return self._write(args)
+                    return self._write(args, context=context)
                 if name == "edit":
-                    return self._edit(args)
+                    return self._edit(args, context=context)
                 if name == "glob":
                     return self._glob(args)
                 if name == "grep":
                     return self._grep(args)
-                raise ToolError(f"unknown tool {name!r}; available tools: {', '.join(TOOL_NAMES)}.")
+                raise ToolError(
+                    f"unknown tool {name!r}; available tools: {', '.join(self.allowed_tools)}."
+                )
         except ToolError as exc:
             return f"Error: {exc}"
         except Exception as exc:  # never let a tool crash an agent thread
@@ -238,19 +349,34 @@ class ToolBox:
 
     # -- write --------------------------------------------------------------------
 
-    def _write(self, args: dict[str, Any]) -> str:
+    def _write(self, args: dict[str, Any], *, context: dict[str, Any] | None = None) -> str:
         real, _area = self.sandbox.resolve(args.get("path"), write=True)
         content = args.get("content")
         if not isinstance(content, str):
             raise ToolError("content must be a string.")
         if real.exists() and real.is_dir():
             raise ToolError(f"cannot write: {real} is a directory.")
+        existed = real.exists()
+        old_text: str | None = None
+        if existed:
+            try:
+                old_text = real.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                old_text = None
+        self.store.ensure_version_baseline()
         self.store.atomic_write(real, content)
+        self.store.record_change(
+            real,
+            "write" if existed else "create",
+            old_text if existed else None,
+            content,
+            context=context,
+        )
         return f"Wrote {len(content.encode('utf-8'))} bytes to {real}"
 
     # -- edit ---------------------------------------------------------------------
 
-    def _edit(self, args: dict[str, Any]) -> str:
+    def _edit(self, args: dict[str, Any], *, context: dict[str, Any] | None = None) -> str:
         real, _area = self.sandbox.resolve(args.get("path"), write=True)
         old = args.get("old_string")
         new = args.get("new_string")
@@ -275,7 +401,9 @@ class ToolBox:
                 "so it matches exactly once, or pass replace_all: true."
             )
         updated = text.replace(old, new) if replace_all else text.replace(old, new, 1)
+        self.store.ensure_version_baseline()
         self.store.atomic_write(real, updated)
+        self.store.record_change(real, "edit", text, updated, context=context)
         replaced = count if replace_all else 1
         return f"Replaced {replaced} occurrence(s) in {real}"
 
@@ -308,7 +436,7 @@ class ToolBox:
                 real = Path(os.path.realpath(str(match)))
             except OSError:
                 continue
-            if not (_within(real, self.sandbox.memory_root) or _within(real, self.sandbox.transcripts_root)):
+            if not self.sandbox.allows(real):
                 continue
             if real.is_dir():
                 matches.append(str(real) + "/")
@@ -385,10 +513,7 @@ class ToolBox:
                 real = Path(os.path.realpath(str(path)))
             except OSError:
                 continue
-            if not (
-                _within(real, self.sandbox.memory_root)
-                or _within(real, self.sandbox.transcripts_root)
-            ):
+            if not self.sandbox.allows(real):
                 continue
             try:
                 raw = real.read_bytes()

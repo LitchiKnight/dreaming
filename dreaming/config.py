@@ -33,6 +33,32 @@ class ConfigSpec:
     max_value: float | None = None
     min_exclusive: bool = False
     sensitive: bool = False
+    # Subcommands on which this option's CLI flag is accepted (None = no CLI flag).
+    commands: tuple[str, ...] | None = None
+    # Per-subcommand CLI flags when one option uses different flag names per command.
+    cli_by_command: dict[str, str] | None = None
+    # Extra accepted aliases for the primary CLI flag.
+    cli_aliases: tuple[str, ...] = ()
+
+    def cli_flag_for(self, command: str) -> str | None:
+        """The CLI flag accepting this option for ``command`` (or None)."""
+        if self.cli_by_command is not None:
+            return self.cli_by_command.get(command)
+        if self.cli and (self.commands is None or command in self.commands):
+            return self.cli
+        return None
+
+    def cli_label(self) -> str:
+        """CLI flag cell for docs/help."""
+        if self.cli_by_command:
+            return "; ".join(f"{cmd}: {flag}" for cmd, flag in self.cli_by_command.items())
+        return self.cli or "—"
+
+    def cli_aliases_for(self, command: str) -> tuple[str, ...]:
+        flag = self.cli_flag_for(command)
+        if flag == self.cli and self.cli_aliases:
+            return self.cli_aliases
+        return ()
 
 
 CONFIG_SPECS: tuple[ConfigSpec, ...] = (
@@ -62,6 +88,7 @@ CONFIG_SPECS: tuple[ConfigSpec, ...] = (
             "(the root, without any protocol-compatibility sub-path)."
         ),
         example="https://api.deepseek.com",
+        commands=("run", "nightly", "reader"),
     ),
     ConfigSpec(
         key="transcripts",
@@ -75,6 +102,7 @@ CONFIG_SPECS: tuple[ConfigSpec, ...] = (
             "Files are read-only."
         ),
         example="example_data/memory_distill/transcripts",
+        commands=("run", "nightly", "estimate"),
     ),
     ConfigSpec(
         key="memory_dir",
@@ -88,6 +116,7 @@ CONFIG_SPECS: tuple[ConfigSpec, ...] = (
             "Created if missing; updated incrementally on later runs."
         ),
         example="memory_store",
+        commands=("run", "nightly", "context", "reader", "versions"),
     ),
     ConfigSpec(
         key="records_dir",
@@ -101,6 +130,7 @@ CONFIG_SPECS: tuple[ConfigSpec, ...] = (
             "records/<UTC timestamp>/."
         ),
         example="records",
+        commands=("run", "nightly", "versions"),
     ),
     ConfigSpec(
         key="lead_model",
@@ -159,6 +189,7 @@ CONFIG_SPECS: tuple[ConfigSpec, ...] = (
         example="8",
         min_value=1,
         max_value=64,
+        commands=("run", "nightly"),
     ),
     ConfigSpec(
         key="group_size",
@@ -174,6 +205,7 @@ CONFIG_SPECS: tuple[ConfigSpec, ...] = (
         example="5",
         min_value=1,
         max_value=500,
+        commands=("run", "nightly"),
     ),
     ConfigSpec(
         key="run_timeout_minutes",
@@ -189,6 +221,7 @@ CONFIG_SPECS: tuple[ConfigSpec, ...] = (
         example="180",
         min_value=1,
         max_value=1440,
+        commands=("run", "nightly"),
     ),
     ConfigSpec(
         key="budget_usd",
@@ -205,6 +238,7 @@ CONFIG_SPECS: tuple[ConfigSpec, ...] = (
         min_value=0.0,
         max_value=10000.0,
         min_exclusive=True,
+        commands=("run", "nightly", "reader", "estimate"),
     ),
     ConfigSpec(
         key="thinking",
@@ -219,6 +253,111 @@ CONFIG_SPECS: tuple[ConfigSpec, ...] = (
         ),
         example="enabled",
         choices=("enabled", "disabled"),
+        commands=("run", "nightly", "reader"),
+    ),
+    ConfigSpec(
+        key="context_max_chars",
+        cli=None,
+        env="DREAMING_CONTEXT_MAX_CHARS",
+        kind="int",
+        default=4096,
+        range_text="512–1,000,000",
+        description=(
+            "Maximum length in characters of the memory context text built by `context` "
+            "(`--max-chars`) and injected into the reader system prompt "
+            "(`--inject-max-chars`). The whole output always stays within the limit."
+        ),
+        example="4096",
+        min_value=512,
+        max_value=1_000_000,
+        cli_by_command={"context": "--max-chars", "reader": "--inject-max-chars"},
+    ),
+    ConfigSpec(
+        key="reader_model",
+        cli="--reader-model",
+        env="DREAMING_READER_MODEL",
+        kind="str",
+        default="deepseek-flash",
+        range_text="non-empty model name",
+        description="Model for the read-only `reader` project-assistant session.",
+        example="deepseek-flash",
+        commands=("reader",),
+    ),
+    ConfigSpec(
+        key="reader_max_turns",
+        cli="--reader-max-turns",
+        env="DREAMING_READER_MAX_TURNS",
+        kind="int",
+        default=12,
+        range_text="1–100",
+        description=(
+            "Maximum model turns for the `reader` session (CLI alias: --max-turns); when "
+            "the reader has not answered by then it fails with exit code 1."
+        ),
+        example="12",
+        min_value=1,
+        max_value=100,
+        commands=("reader",),
+        cli_aliases=("--max-turns",),
+    ),
+    ConfigSpec(
+        key="nightly_state_file",
+        cli="--nightly-state-file",
+        env="DREAMING_NIGHTLY_STATE_FILE",
+        kind="path",
+        default="~/.cache/dreaming/nightly.json",
+        range_text="file path (written 0600, atomic)",
+        description=(
+            "State file for `nightly`: remembers the last successful run start (window "
+            "since), status and exit code. Created on first non-dry run; a corrupt file "
+            "is a configuration error (exit 2)."
+        ),
+        example="~/.cache/dreaming/nightly.json",
+        commands=("nightly",),
+    ),
+    ConfigSpec(
+        key="nightly_log_dir",
+        cli="--nightly-log-dir",
+        env="DREAMING_NIGHTLY_LOG_DIR",
+        kind="path",
+        default="~/.cache/dreaming/nightly",
+        range_text="directory path (created 0700; log files 0600)",
+        description=(
+            "Directory for `nightly` run logs (one <UTC timestamp>.log per non-dry run, "
+            "never pruned automatically; may contain transcript/memory excerpts)."
+        ),
+        example="~/.cache/dreaming/nightly",
+        commands=("nightly",),
+    ),
+    ConfigSpec(
+        key="versions_dir",
+        cli="--versions-dir",
+        env="DREAMING_VERSIONS_DIR",
+        kind="path",
+        default="memory_versions",
+        range_text="directory path (relative paths resolve against the project root; git-ignored)",
+        description=(
+            "Memory version store directory: content-addressed blobs, versions.jsonl "
+            "records/snapshots, audit.jsonl and a lock file."
+        ),
+        example="memory_versions",
+        commands=("run", "nightly", "versions"),
+    ),
+    ConfigSpec(
+        key="version_retention_days",
+        cli="--version-retention-days",
+        env="DREAMING_VERSION_RETENTION_DAYS",
+        kind="int",
+        default=30,
+        range_text="1–3650",
+        description=(
+            "Days to keep memory versions; older version records and unreferenced blobs "
+            "are pruned at the end of every run and on every `versions` command."
+        ),
+        example="30",
+        min_value=1,
+        max_value=3650,
+        commands=("run", "nightly", "versions"),
     ),
 )
 
@@ -235,7 +374,7 @@ class ConfigError(ValueError):
 
 @dataclass(frozen=True)
 class Config:
-    api_key: str = field(repr=False)
+    api_key: str | None = field(repr=False)
     base_url: str
     transcripts: Path
     memory_dir: Path
@@ -248,6 +387,13 @@ class Config:
     run_timeout_minutes: int
     budget_usd: float
     thinking: str
+    context_max_chars: int = 4096
+    reader_model: str = "deepseek-flash"
+    reader_max_turns: int = 12
+    nightly_state_file: Path = field(default_factory=lambda: Path.home() / ".cache" / "dreaming" / "nightly.json")
+    nightly_log_dir: Path = field(default_factory=lambda: Path.home() / ".cache" / "dreaming" / "nightly")
+    versions_dir: Path = field(default_factory=lambda: PROJECT_ROOT / "memory_versions")
+    version_retention_days: int = 30
     node_bin: str | None = None
     sources: dict[str, str] = field(default_factory=dict, compare=False, repr=False)
     project_root: Path = field(default=PROJECT_ROOT, compare=False, repr=False)
@@ -443,11 +589,15 @@ def resolve_config(
     environ: Mapping[str, str] | None = None,
     dotenv: Mapping[str, str] | None = None,
     project_root: Path | None = None,
+    *,
+    require_api_key: bool = True,
 ) -> Config:
     """Resolve and validate the effective configuration.
 
     ``cli`` is keyed by spec key; values are raw strings (or None when the flag was
-    not passed). Raises ConfigError collecting every invalid option.
+    not passed). Raises ConfigError collecting every invalid option. When
+    ``require_api_key`` is False (offline commands), a missing/blank API key is
+    allowed and resolved to None.
     """
     cli = cli or {}
     environ = os.environ if environ is None else environ
@@ -460,7 +610,7 @@ def resolve_config(
     sources: dict[str, str] = {}
 
     for spec in CONFIG_SPECS:
-        cli_value = cli.get(spec.key) if spec.cli else None
+        cli_value = cli.get(spec.key)
         if cli_value is not None:
             raw, source = cli_value, "cli"
         elif spec.env in environ:
@@ -470,6 +620,12 @@ def resolve_config(
         else:
             raw, source = spec.default, "default"
         sources[spec.key] = source
+        if spec.kind == "secret" and not require_api_key:
+            if raw is None or not str(raw).strip():
+                values[spec.key] = None
+                continue
+            values[spec.key] = str(raw).strip()
+            continue
         parsed = _parse_value(spec, raw, source, project_root, errors)
         if parsed is not None:
             values[spec.key] = parsed
@@ -487,7 +643,7 @@ def resolve_config(
         raise ConfigError(errors)
 
     return Config(
-        api_key=values["api_key"],
+        api_key=values.get("api_key"),
         base_url=values["base_url"],
         transcripts=values["transcripts"],
         memory_dir=values["memory_dir"],
@@ -500,6 +656,13 @@ def resolve_config(
         run_timeout_minutes=values["run_timeout_minutes"],
         budget_usd=values["budget_usd"],
         thinking=values["thinking"],
+        context_max_chars=values["context_max_chars"],
+        reader_model=values["reader_model"],
+        reader_max_turns=values["reader_max_turns"],
+        nightly_state_file=values["nightly_state_file"],
+        nightly_log_dir=values["nightly_log_dir"],
+        versions_dir=values["versions_dir"],
+        version_retention_days=values["version_retention_days"],
         node_bin=values.get("node_bin"),
         sources=sources,
         project_root=project_root,

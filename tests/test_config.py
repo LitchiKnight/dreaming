@@ -42,6 +42,13 @@ def test_defaults(tmp_path):
     assert cfg.run_timeout_minutes == 180
     assert cfg.budget_usd == 5.0
     assert cfg.thinking == "enabled"
+    assert cfg.context_max_chars == 4096
+    assert cfg.reader_model == "deepseek-flash"
+    assert cfg.reader_max_turns == 12
+    assert cfg.nightly_state_file == (Path.home() / ".cache" / "dreaming" / "nightly.json")
+    assert cfg.nightly_log_dir == (Path.home() / ".cache" / "dreaming" / "nightly")
+    assert cfg.versions_dir == (tmp_path / "memory_versions").resolve()
+    assert cfg.version_retention_days == 30
     assert all(source == "default" for key, source in cfg.sources.items() if key != "api_key")
     assert cfg.sources["api_key"] == "env"
 
@@ -184,7 +191,7 @@ def test_configuration_docs_match_specs():
         expected.append(
             [
                 spec.key,
-                spec.cli or "—",
+                spec.cli_label(),
                 spec.env,
                 type_names[spec.kind],
                 default_text,
@@ -211,6 +218,7 @@ def test_gitignore_hides_env_and_run_outputs():
     assert ".env" in lines
     assert "records/" in lines
     assert "memory_store/" in lines
+    assert "memory_versions/" in lines
     assert "!.env.example" in lines
 
 
@@ -234,7 +242,7 @@ def test_cli_parser_flags_match_specs():
     for action in parser._actions:
         for opt in action.option_strings:
             flags.add(opt)
-    expected = {spec.cli for spec in CONFIG_SPECS if spec.cli}
+    expected = {spec.cli_flag_for("run") for spec in CONFIG_SPECS if spec.cli_flag_for("run")}
     assert flags - {"-h", "--help"} == expected
     assert cli.parse_cli(["run", "--max-concurrency", "8", "--thinking", "disabled"]) == {
         "base_url": None,
@@ -246,11 +254,99 @@ def test_cli_parser_flags_match_specs():
         "run_timeout_minutes": None,
         "budget_usd": None,
         "thinking": "disabled",
+        "versions_dir": None,
+        "version_retention_days": None,
     }
     assert cli.parse_cli([])["max_concurrency"] is None
     with pytest.raises(SystemExit) as info:
         cli.parse_cli(["--not-a-flag"])
     assert info.value.code == 2
+
+
+def test_subcommand_parsers_expose_their_flags_and_aliases():
+    def flags_of(command):
+        parser = cli.build_parser(command)
+        out = set()
+        for action in parser._actions:
+            for opt in action.option_strings:
+                out.add(opt)
+        return out
+
+    assert "--max-chars" in flags_of("context") and "--out" in flags_of("context")
+    assert "--transcripts" not in flags_of("context")
+    reader_flags = flags_of("reader")
+    assert {"--question", "--reader-model", "--reader-max-turns", "--max-turns",
+            "--inject-max-chars", "--no-inject"} <= reader_flags
+    nightly_flags = flags_of("nightly")
+    assert {"--since", "--from", "--source", "--dry-run", "--nightly-state-file",
+            "--nightly-log-dir", "--transcripts", "--versions-dir"} <= nightly_flags
+    export_flags = flags_of("export")
+    assert {"--from", "--source", "--out", "--since", "--settle-seconds"} <= export_flags
+    versions_flags = flags_of("versions")
+    assert {"--versions-dir", "--version-retention-days", "--memory-dir"} <= versions_flags
+    estimate_flags = flags_of("estimate")
+    assert {"--transcripts", "--budget-usd"} <= estimate_flags
+
+
+def test_offline_commands_do_not_require_api_key(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.delenv("DREAMING_TRANSCRIPTS", raising=False)
+    mem = tmp_path / "memory"
+    mem.mkdir()
+    (mem / "_index.md").write_text("# Index\n[[topic]] — test\n", encoding="utf-8")
+    transcripts = tmp_path / "transcripts"
+    transcripts.mkdir()
+    (transcripts / "01-a.txt").write_text("USER:\nhello\n", encoding="utf-8")
+
+    code = cli.main(["context", "--memory-dir", str(mem)])
+    assert code == 0 and "[[topic]]" in capsys.readouterr().out
+    code = cli.main(["estimate", "--transcripts", str(transcripts), "--budget-usd", "5"])
+    assert code == 0 and "Estimated cost" in capsys.readouterr().out
+    code = cli.main(["versions", "list", "--versions-dir", str(tmp_path / "versions"), "--memory-dir", str(mem)])
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "No versions found" in out
+    code = cli.main(["nightly", "--dry-run", "--transcripts", str(transcripts),
+                     "--memory-dir", str(tmp_path / "m2"), "--records-dir", str(tmp_path / "r2"),
+                     "--nightly-state-file", str(tmp_path / "nope" / "state.json"),
+                     "--nightly-log-dir", str(tmp_path / "nope" / "logs")])
+    assert code == 0
+    cap = capsys.readouterr()
+    assert "Nightly window since:" in cap.out
+    assert not (tmp_path / "m2").exists()
+    assert not (tmp_path / "r2").exists()
+    assert not (tmp_path / "nope").exists()
+    src = tmp_path / "src"
+    src.mkdir()
+    code = cli.main(["export", "--from", "claude-code", "--source", str(src), "--out", str(tmp_path / "out")])
+    assert code == 0
+    assert "No sessions exported" in capsys.readouterr().out
+    assert (tmp_path / "out" / "export_manifest.json").exists()
+
+
+def test_key_requiring_commands_exit_2_without_api_key(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    transcripts = tmp_path / "transcripts"
+    transcripts.mkdir()
+    (transcripts / "01-a.txt").write_text("USER:\nhello\n", encoding="utf-8")
+    mem = tmp_path / "memory"
+    mem.mkdir()
+    (mem / "_index.md").write_text("# Index\n", encoding="utf-8")
+
+    assert cli.main(["run", "--transcripts", str(transcripts), "--memory-dir", str(tmp_path / "m")]) == 2
+    assert "DEEPSEEK_API_KEY" in capsys.readouterr().err
+    assert cli.main(["reader", "--question", "hi", "--memory-dir", str(mem)]) == 2
+    assert "DEEPSEEK_API_KEY" in capsys.readouterr().err
+    assert cli.main(["nightly", "--transcripts", str(transcripts),
+                     "--nightly-state-file", str(tmp_path / "state.json"),
+                     "--nightly-log-dir", str(tmp_path / "logs"),
+                     "--memory-dir", str(tmp_path / "m2"),
+                     "--records-dir", str(tmp_path / "r2")]) == 2
+    assert "DEEPSEEK_API_KEY" in capsys.readouterr().err
+    assert not (tmp_path / "state.json").exists()
+    assert not (tmp_path / "logs").exists()
+    assert not (tmp_path / "m2").exists()
+    assert not (tmp_path / "r2").exists()
 
 
 def test_cli_missing_key_exits_2_without_creating_outputs(tmp_path, monkeypatch, capsys):
@@ -294,6 +390,8 @@ def test_cli_help_exits_zero(capsys):
     assert "--max-concurrency" in out
     assert "--group-size" in out
     assert "docs/configuration.md" in out
+    for name in ("context", "reader", "nightly", "export", "versions", "estimate"):
+        assert name in out
     assert cli.main(["run", "--help"]) == 0
     assert "--thinking" in capsys.readouterr().out
     assert cli.main(["--version"]) == 0

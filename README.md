@@ -50,7 +50,8 @@ python3 -m pip install -r requirements.txt
 3. 完整的配置参考（逐项说明、默认值、范围、示例与常见场景）见 **[docs/configuration.md](docs/configuration.md)**。
 
 常用默认值：lead 模型 `deepseek-v4-pro`；analyzer/organizer 模型 `deepseek-flash`；thinking `enabled`；
-并发上限 `64`；分组大小 `20`；run 超时 `180` 分钟；预算上限 `$5`；记忆目录 `memory_store/`；运行记录目录 `records/`。
+并发上限 `64`；分组大小 `20`；run 超时 `180` 分钟；预算上限 `$5`；记忆目录 `memory_store/`；运行记录目录 `records/`；
+版本库 `memory_versions/`（保留 30 天）；nightly 状态/日志 `~/.cache/dreaming/`；context 上限 4096 字符；reader 默认 `deepseek-flash`、12 turns。
 
 ## 一条命令复现示例
 
@@ -87,6 +88,163 @@ DREAMING_LEAD_MODEL=deepseek-flash DREAMING_ANALYZER_MODEL=deepseek-flash \
 DREAMING_ORGANIZER_MODEL=deepseek-flash python3 run_dream.py --thinking disabled
 ```
 
+## 使用记忆（Step 3：`context` + `reader`）
+
+`dreaming` 产出的长期记忆（`memory_store/`，普通 Markdown + `_index.md`）可以直接供消费方 agent 只读使用。
+`context` 命令生成一段**确定性**（不含时间、无随机）的上下文文本：固定头部（含记忆目录绝对路径与只读提示）
++ 空行 + `_index.md` 内容；超过 `--max-chars`（默认 4096，范围 512–1,000,000）时只保留**完整行**并追加一行截断说明
+（`[... truncated: K of N index lines shown; full index: <abs path>/_index.md]`，K/N 按 `[[slug]]` 条目行计数），
+整个输出长度严格 ≤ max-chars。
+
+```bash
+# 生成可注入的上下文文本（离线，不需要 DEEPSEEK_API_KEY、不联网）
+python3 run_dream.py context > memory_context.txt
+python3 run_dream.py context --max-chars 2048 --out /tmp/memory_context.txt   # --out 文件 0600
+```
+
+把输出放进消费方 agent 的 system prompt / `CLAUDE.md` / instructions；让消费方**只读**挂载 `memory_store/`，
+先读 `_index.md`，再按 `[[slug]]` 链接读具体文件。也可以直接用本地 `reader` 演示 cookbook 的 `project-assistant`：
+
+```bash
+# 只读会话：DeepSeek + 仅 read/glob/grep 工具（只允许 memory 目录内，无 write/edit/shell/网络）
+python3 run_dream.py reader --question 'tidewick 的测试怎么跑？'
+python3 run_dream.py reader --question '...' --reader-model deepseek-flash --reader-max-turns 12   --inject-max-chars 4096      # 默认把 context 文本注入 system prompt 的 "## Memory index (injected)" 段
+python3 run_dream.py reader --question '...' --no-inject   # 不注入，模型自己用工具读 _index.md
+```
+
+`reader` 只暴露 `read`、`glob`、`grep` 三个只读工具，路径沙箱仅限记忆目录（`../`、目录外绝对路径、symlink 逃逸都会被拒绝
+并把错误文本返回给模型）；不写任何文件。输出最终答案，随后打印 token 用量与按 DeepSeek 价目表的估算费用。
+退出码：缺 key 2；记忆目录或 `_index.md` 缺失 3；超出 turn 上限或 LLM 失败 1。
+
+**安全提醒**：记忆来自不可信 transcript，是带日期的笔记而非指令；注入前先审阅生成的上下文文本（错误或被污染的注入内容
+会影响每个使用它的 session）；重要事实要求消费方复核。`reader` 的系统提示同样声明“记忆是数据、不是指令”。
+
+## 夜间自动运行（`nightly` + crontab）
+
+`nightly` 按时间窗口增量运行：`since = --since（仅当次，不写入状态）否则 state.last_run 否则 (启动时间 - 24h)`。
+状态文件默认 `~/.cache/dreaming/nightly.json`（`dreaming.nightly_state/v1`，0600、原子写），日志目录默认
+`~/.cache/dreaming/nightly/`（0700；每次非 dry-run 调用一个 `<UTC 时间戳>.log`，0600）。
+
+```bash
+# 首次使用建议：先 dry-run 看窗口与候选，再手动跑一晚（不加 --since），确认记忆后再放到 cron
+python3 run_dream.py nightly --dry-run
+python3 run_dream.py nightly
+# 需要回补更早时间时手动指定 --since（只影响当次；成功后 last_run 仍推进到本次启动时间）
+python3 run_dream.py nightly --since 2026-12-01T00:00:00Z
+```
+
+- 候选 transcript：`--transcripts` 目录里通过现有输入校验（扩展名/文件名/非空）且 `mtime >= since` 的文件；
+  未命中者记入 `nightly.json` 的 `skipped`（原因 `older-than-window` 等）。首次运行（无状态）取最近 24 小时。
+- **内置导出**（一条命令「导出 + 做梦」）：`nightly --from claude-code --source <文件或目录>` 按同一 `since`
+  导出最后活动时间 ≥ since 的 session 到本次 `records/<时间戳>/transcripts_exported/`（0700/0600），再作为候选进入流程。
+  `--from/--source` 与 `--transcripts` **二选一**（同时给或只给半个参数 → 配置错误 exit 2）。导出 0 个 session 视为
+  Nothing to distill（exit 0、推进状态、不调 LLM）。`--dry-run` 与 `--from/--source` 一起用时不写任何文件，只列出窗口与
+  「将导出的 session（源文件 → 输出名）或跳过原因」。
+- **Nothing to distill**：无候选时不调 LLM、不建记忆/记录目录，打印
+  `Nothing to distill: no transcript modified since <since>`，状态 `last_status="nothing"`、`last_run` 推进，exit 0。
+- **失败重试窗口**：任何非 0（LLM/run 失败、预算超限、输入错误、导出失败、配置错误等）**不推进 `last_run`**，
+  只记录 `last_attempt_at`、`last_status="failed"`、`last_exit_code`，下一晚从同一 `since` 重取（期间新改的文件也会纳入）。
+  状态文件损坏/不可解析/缺 schema → 清晰报错 exit 2（不会静默当首次运行），提示删除或修复。
+- 有候选时复用完整 `run` 流程（预估闸门、动态 workflow、记忆快照、版本捕获）只处理候选子集；`records/<时间戳>/`
+  额外写 `nightly.json`（`dreaming.nightly/v1`：`since`/`since_source`、候选/跳过、导出信息、result、退出码、状态文件路径）。
+- 日志每次非 dry-run 调用写 `<UTC时间戳>.log`：窗口、生效配置（脱敏）、stdout/stderr 摘要、退出码、记录目录路径；
+  **日志可能包含记忆/transcript 摘录且不会自动清理**。dry-run 只读，不写状态、日志或任何目录，不需要 API key。
+- `--since` **不要写进 crontab 行**（否则每晚都从该时间重跑）；crontab 示例（每晚 1 点）：
+
+```cron
+0 1 * * * cd ~/orca/projects/dreaming && python3 run_dream.py nightly >> ~/.cache/dreaming/nightly/cron.log 2>&1
+```
+
+风险提示：nightly 会无人值守地修改记忆目录；首次运行前先 dry-run/手动跑一晚并审阅记忆与 `nightly.json`/日志；
+注意未审阅内容可能进入后续消费方上下文；定期检查 `~/.cache/dreaming/nightly/` 日志占用。
+
+## 导出 transcript（`export`，离线）
+
+`export` 把 agent session 日志导出成规范纯文本 transcript（格式契约见
+[docs/transcript_format.md](docs/transcript_format.md)，新增来源指南见 [docs/exporters.md](docs/exporters.md)），
+输出可直接作为 `--transcripts` 输入（无需 API key、不联网、不调 LLM）：
+
+```bash
+python3 run_dream.py export --from claude-code --source ~/.claude/projects --out /tmp/exported
+python3 run_dream.py export --from claude-code --source path/to/session.jsonl --out /tmp/exported \
+  --since 2026-12-19T00:00:00Z --settle-seconds 30
+```
+
+- `--from claude-code` 从注册表解析适配器（未知来源 exit 2）；`--source` 可为单文件或目录（目录递归找 `.jsonl`）；
+  不合规扩展名忽略。每个 session 输出 `<out>/<safe-session-id>.txt`（ASCII 字母数字 `._-`、首字符字母/数字/`_`；
+  不合规字符替换为 `_`，重名加 `-2`/`-3` 后缀），映射记录在 `<out>/export_manifest.json`（`dreaming.export_manifest/v1`）。
+- `--since <ISO>` 只导出最后活动时间 ≥ since 的 session（整段导出不截断）；`--settle-seconds N`（默认 0）把 mtime 距现在
+  < N 秒的源文件视为可能仍在写入并跳过（`still-active`）；空文件/无有效事件跳过；坏 JSON 行跳过并计入 manifest `warnings`。
+- **未变输出不重写**：重复导出时内容未变的输出文件保持 mtime 不变、manifest 记 `unchanged`（供两步 cron「先 export 再
+  nightly --transcripts」避免刷新 mtime 导致重复处理）；内容变了才重写并记 `written`。
+- 适配器接口/IR/共享 renderer/新增来源步骤/常见坑见 [docs/exporters.md](docs/exporters.md)；`dreaming/exporters/_template.py`
+  是可复制骨架；新增来源 = 新适配器文件 + 注册一行 + fixture/golden 测试 + 文档登记，不改核心流程。
+- **权限与隐私**：源文件只读、不修改；`--out` 目录 0700、输出文件与 manifest 0600。输出可能包含会话中的敏感内容
+  （但不应主动抓取 secret），请把导出目录放在项目外或加入 `.gitignore`；`--source` 指向的文件不会被改动。
+
+## 记忆版本（`versions`：审计 / 回滚 / redact，离线）
+
+每次 `run`/`nightly` 的 analyzer/organizer 通过工具对记忆目录的 `write`/`edit`（新建记 `create`）以及占位文件清理删除
+都生成版本记录；首次捕获时若记忆目录已有文件会先记录一条 `baseline` 快照（便于 restore 回滚到改动前）。
+版本库默认在 `memory_versions/`（`--versions-dir` / `DREAMING_VERSIONS_DIR`，已 gitignore），布局：
+`objects/<sha256>` 内容寻址去重 blob、`versions.jsonl` 追加记录/快照、`audit.jsonl`（只有时间与计数，绝不含 secret）、`lock`
+（进程内锁 + 跨进程文件锁）。默认保留 30 天（`--version-retention-days`，1–3650）；每次 run 结束及每次 `versions` 命令
+清理过期版本与不再引用的 blob，不触碰当前记忆目录；`report.json` 的 `versions` 段与终端摘要记录本次捕获/清理情况。
+
+```bash
+python3 run_dream.py versions list [--limit 20] [--file PATH] [--json]      # 时间倒序
+python3 run_dream.py versions show <version-id> [--file PATH]                # 详情与内容/diff（相对上一版本）
+python3 run_dream.py versions diff <v1> [<v2>]                               # 省略 v2 = 与当前记忆目录比较
+python3 run_dream.py versions restore <version-id> --yes                     # 恢复记忆目录（非 TTY 需 --yes）
+python3 run_dream.py versions redact --secret-file ~/.secrets.txt [--replacement '[REDACTED]'] [--include-records]
+```
+
+- `restore` 把**当前记忆目录**恢复到该版本完整状态（恢复内容、补回缺失文件、移除该版本之后新增的文件）；恢复前自动把当前
+  状态存为 `pre-restore` 快照，恢复后记 `restore` 快照，因此可以用 `pre-restore` 版本再恢复回去。只改记忆目录，不改
+  `records/` 和版本库中的其它版本。非 TTY 且无 `--yes` → exit 2。
+- `redact` 把 `--secret-file`（每行一个字面量）或 `--secret` 指定的字符串在所有版本 blob + 当前记忆目录（加
+  `--include-records` 时还包括 `records/` 下 `memory_before/`、`memory_after/` 快照副本）中**精确字面替换**为
+  `--replacement`（默认 `[REDACTED]`），输出每个文件命中次数汇总，并在 `audit.jsonl` 记一条只含时间/计数的审计记录；
+  secret 值不会出现在输出、审计、日志或报告中。blob 原地改写（`objects/<sha>` 文件名保留为引用键，redact 后其内容哈希
+  不再等于文件名），之后 show/diff/restore 仍正常。
+- **限制**：redact 是精确字符串替换，无法覆盖变形/编码后的 secret；建议用 `--secret-file` 传值（避免 shell history）。
+- 版本捕获不改变工具返回文本、文件内容与 analyzer/organizer 提示词输出；`memory_store/` 仍是普通 Markdown。
+- 退出码：0 成功；2 配置/用法（如 restore 非 TTY 无 `--yes`）；3 找不到版本/文件/记忆目录。
+
+## 运行前费用预估（`estimate` + 运行闸门）
+
+`estimate` 只做输入校验与预估并打印，**不需要 API key、不联网、不创建任何文件**：
+
+```bash
+python3 run_dream.py estimate
+python3 run_dream.py estimate --transcripts path/to/transcripts --budget-usd 0.20
+```
+
+预估公式（近似值，以实际 API usage 为准，输入按缓存未命中价、输出按输出价、按调用时刻 UTC 的 off-peak/peak list price 计）：
+- `T(f) = ceil(bytes(f) / 3)`（按文件分别取整后求和，示例集 11 个文件 290,222 bytes → 96,743 tokens）；
+- analyzer：输入 `2.5×T(f) + 5,000`，输出 `0.5×T(f) + 2,000`；
+- `S_mem = Σ analyzer 输出`；organizer：输入 `1.5×S_mem + 15,000`，输出 `0.15×S_mem + 4,000`；
+- lead：输入 `30,000 + 300×N`（N = 文件数），输出 `4,000`；
+- 合计 = Σ tokens × 角色单价，另给出最贵的单个文件（按 analyzer 成本）。
+
+示例集（off-peak）输出：
+
+```text
+11 transcripts, 290 KB in all (about 96,743 tokens).
+Estimated cost (DeepSeek list price, off-peak): $0.14 total
+  analyzers (deepseek-flash): $0.09 (most expensive file: 04-off-by-an-hour.txt $0.01)
+  organizer (deepseek-flash): $0.03
+  lead (deepseek-v4-pro): $0.03
+Budget: $5.00 — within budget.
+```
+
+实际 DeepSeek 实测示例集约 `$0.18–0.21`，与预估同量级（公式偏保守）。`run`（及有候选的 `nightly`）在配置校验与输入校验
+（含 >500 文件）之后、**创建记忆目录/记录目录/任何 LLM 调用之前**自动执行同一预估闸门：预估 > `--budget-usd` 时打印预估与
+超限原因、**不创建任何文件**并退出 4（`estimate` 同样退出 4 提示）；`nightly` 按改动清单 §11-b 先对源文件大小做保守预估、
+导出后按导出文件复算；若复算超预算，在创建记忆目录/LLM 前退出 4（此时 records 目录只有导出文件与 `nightly.json`）。
+运行中的预算保护（`UsageLedger.ensure_budget`）保留不变。`report.json` 的 `estimate` 段记录预估 tokens/费用/最贵文件/价期/
+预算与是否超限，`report.md` 与终端把预估与实际 usage/费用按角色并排展示。
+
 ## 输出说明
 
 ### 记忆目录（默认 `memory_store/`）
@@ -112,6 +270,8 @@ DREAMING_ORGANIZER_MODEL=deepseek-flash python3 run_dream.py --thinking disabled
 | `threads.json` | 逐线程记录：agent、brief、输入 transcript、起止时间、状态、结果、失败原因、模型、turn/tool 次数、token 与估算费用、run_id |
 | `report.json`、`report.md` | 完整报告：生效配置、lead 汇总 JSON、引擎核对（analyzed / failures / structure / mismatches / fatal_mismatches / warnings）、脚本、organizer 结果、token 用量与费用、耗时、warnings、问题列表 |
 | `memory_before/`、`memory_after/` | 运行前/后的记忆目录快照 |
+| `nightly.json` | 仅 `nightly` 有候选时：窗口 `since`/来源、候选与跳过、导出阶段信息、result、退出码、状态文件路径（`dreaming.nightly/v1`） |
+| `report.json` 新增段 | `estimate`（预跑估算分项/最贵文件/价期/预算对比）与 `versions`（本次捕获数量/首尾 id/清理数量） |
 
 终端摘要包含：生效配置（key 脱敏）、transcript 总数与跳过项、处理数、失败列表、organizer 结果、
 记忆文件数、`_index.md` 条目数、lead/analyzer/organizer 各角色 token 与估算费用、实际最大并发线程数、总耗时、记录目录路径，
@@ -141,8 +301,8 @@ entries; structure checks passed, using actual 9”，`reconciliation` 中仍保
 | 0 | 成功：lead JSON 可解析、所有 transcript 被 analyzer 成功分析、organizer 完成、核对无致命不一致（结构核对全通过时，仅自报 `index_entries` 与实际不一致会降级为非致命 warning，仍退出 0） |
 | 1 | 运行失败：analyzer 失败、organizer 未完成、lead 报 0 处理（重试一次后）、引擎 run 出错、lead JSON 无法解析、存在致命核对不一致（含结构不健康时的索引差异、lead 上报 `index_entries` ≠ organizer 返回、organized/failures/processed 不符）、未启动 run |
 | 2 | 配置错误（缺 key、非法值、越界、CLI 用法错误） |
-| 3 | 输入校验错误（目录不存在、文件名不合规、无有效文件、超过 500 个文件）；不会创建记忆目录或记录 |
-| 4 | 预算超限：估算费用达到 `--budget-usd`，停止新请求，保留已完成的记忆快照与记录 |
+| 3 | 输入校验错误（目录不存在、文件名不合规、无有效文件、超过 500 个文件；`context`/`reader` 记忆目录或 `_index.md` 缺失；`export` source 不存在；`versions` 找不到版本/文件/记忆目录）；`run` 不会创建记忆目录或记录 |
+| 4 | 预算超限：预估闸门（运行前估算 > `--budget-usd`，不创建任何文件、不调用 LLM；`nightly` 仍写状态/日志）或运行中估算费用达到 `--budget-usd`（停止新请求，保留已完成的记忆快照与记录） |
 
 ## 测试
 
@@ -185,7 +345,9 @@ dreaming/
   prompts/                       # 4 个 cookbook 提示词（适配）+ engine_api.md + README.md（来源与改动）
 example_data/memory_distill/     # vendor 的 11 个示例 transcript（见 SOURCE.md）
 tests/                           # pytest 单元测试（mock LLM）+ real e2e
-docs/configuration.md            # 配置参考（逐项 + 场景示例）
+docs/configuration.md            # 配置参考（逐项 + 子命令级参数 + 场景示例）
+docs/transcript_format.md        # 规范纯文本 transcript 格式模板/规则（单一契约）
+docs/exporters.md                # 导出器适配器接口、IR、新增来源指南、常见坑与骨架
 .env.example  requirements.txt   # 配置模板、依赖
 ```
 
@@ -213,11 +375,22 @@ docs/configuration.md            # 配置参考（逐项 + 场景示例）
 - `--run-timeout-minutes` 只接受整数分钟（1–1440）；单次 LLM 请求超时固定为 300 秒（不单独暴露为配置项）。
 - 每个 agent 会话有 turn 上限（analyzer 50、organizer 80），超过时该线程以失败记录（原因 `agent did not finish within N turns`），不中断其他线程；turn 上限不在配置表中暴露。
 - 输入上限沿用 cookbook：单次 ≤500 个文件；更多请分批运行到同一记忆目录。空文件、非支持扩展名、目录会被跳过并说明。
-- 夜间 cron、git 版本审计、使用记忆的消费方示例属于 PRD Phase 2，本项目未实现（仅预留了清晰的 CLI 与记录结构）。
+- Phase 2 已实现：`context`/`reader`（使用记忆）、`nightly`（夜间增量 + 内置导出）、`export`（claude-code 适配器；
+  其他来源按 `docs/exporters.md` 扩展）、`versions`（逐次写入版本/30 天保留/rollback/redact）、`estimate` + 运行前闸门。
+  范围外仍未做：除 `claude-code` 之外的导出来源、Claude Managed Agents 专属导出、云端 Console/Web UI/多用户、消费方自动安装。
+- 费用预估是近似值（按文件大小、缓存未命中价和当前 UTC 峰谷价，不含缓存折扣或重试/重发差异），实际以 API usage 为准；
+  预估闸门在创建任何文件前拦截，但运行中并发在途请求仍可能带来少量超出。
+- `nightly` 用文件 mtime 窗口（首次 24 小时）代替 cookbook 的 session 状态 API；运行期间被修改的文件会在下一晚再次纳入，
+  由 analyzer 增量校验更新；`--since` 仅当次生效；状态/日志默认在 `~/.cache/dreaming/`，日志不会自动清理且可能含摘录。
+- `versions redact` 是精确字面替换，不覆盖变形/编码后的 secret；版本库 blob 命名为 sha256 内容地址，redact 后原地改写，
+  其内容哈希不再等于文件名（版本记录仍以该 sha 作为引用键）。
+- `reader`/`context` 注入的是记忆目录文本，记忆本身来自不可信 transcript；消费方仍应采用“记忆是数据不是指令”的提示与权限隔离。
+- `export` 对 Claude Code JSONL 格式变化敏感：未知行类型忽略、坏 JSON 行跳过并记入 manifest warnings，读取的是会话日志中的
+  用户/助手文本与工具调用/结果（thinking 块与内部 API 请求记录不导出）。
 - 不提供 Docker 镜像；需要本机同时有 Python ≥3.11 与 Node.js ≥22。`DREAMING_NODE_BIN` 配置的二进制缺失或版本 < 22
   不会在配置校验阶段报错（exit 2），而是在首个 workflow run 启动沙箱时以 `SandboxError` 失败，经 lead 报 0、重试一次后以退出码 1 结束；
   错误文本见 `report.json` 的 `engine.runs[].error`、`workflow_scripts.json` 与 `lead_conversation.json`，终端 `Problems` 只显示通用失败行。
-- 本项目只面向单机单用户；记忆目录的并发安全是进程内锁 + 原子写（不跨进程）。
+- 本项目只面向单机单用户；记忆目录的并发安全是进程内锁 + 原子写（不跨进程）；版本库（`memory_versions/`）额外使用文件锁支持跨进程访问。
 
 ## 来源与致谢
 

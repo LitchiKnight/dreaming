@@ -237,6 +237,7 @@ class AgentRunner:
         *,
         inputs: list[dict[str, Any]] | None = None,
         max_turns: int | None = None,
+        run_id: str | None = None,
     ):
         self.config = config
         self.store = store
@@ -244,6 +245,7 @@ class AgentRunner:
         self.llm = llm
         self.inputs = inputs or []
         self.max_turns = max_turns
+        self.run_id = run_id
         self.toolbox = ToolBox(store, self.transcripts_dir)
 
     def match_input(self, brief: str) -> tuple[str | None, str | None]:
@@ -352,7 +354,15 @@ class AgentRunner:
                             "Call the tool again with a JSON object."
                         )
                     else:
-                        content = self.toolbox.execute(name, args)
+                        content = self.toolbox.execute(
+                            name,
+                            args,
+                            context={
+                                "run_id": self.run_id,
+                                "agent": agent,
+                                "thread_id": thread_id,
+                            },
+                        )
                     tool_calls += 1
                     messages.append({"role": "tool", "tool_call_id": call["id"], "content": content})
                 continue

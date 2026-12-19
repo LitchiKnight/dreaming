@@ -21,6 +21,7 @@ from .agents import (
 )
 from .config import Config
 from .engine import RunResult, WorkflowEngine
+from .estimate import estimate_files, print_estimate
 from .filedb import MemoryStore
 from .lead import ASK_FOR_WORKFLOW, ASK_TO_RUN_AGAIN, LeadSession
 from .llm import BudgetExceededError, LLMClient, LLMError, UsageLedger
@@ -32,6 +33,7 @@ from .report import (
     print_summary,
     render_markdown,
 )
+from .versions import VersionStore
 
 EXIT_OK = 0
 EXIT_FAILURE = 1
@@ -78,6 +80,9 @@ def discover_transcripts(folder: Path | str) -> tuple[list[TranscriptFile], list
     for entry in sorted(folder.iterdir(), key=lambda p: p.name):
         if entry.is_dir():
             skipped.append({"name": entry.name, "reason": "a folder"})
+            continue
+        if entry.name == "export_manifest.json":
+            skipped.append({"name": entry.name, "reason": "exporter manifest"})
             continue
         if entry.suffix.lower() not in TRANSCRIPT_SUFFIXES:
             skipped.append(
@@ -436,6 +441,10 @@ class Orchestrator:
         now_fn: Callable[[], datetime] | None = None,
         out: TextIO | None = None,
         err: TextIO | None = None,
+        records: RunRecords | None = None,
+        preselected_files: list[TranscriptFile] | None = None,
+        pre_skipped: list[dict[str, str]] | None = None,
+        transcripts_dir: Path | str | None = None,
     ):
         self.config = config
         self.out = out or sys.stdout
@@ -446,8 +455,20 @@ class Orchestrator:
         self._thread_runner = thread_runner
         self._node_bin = node_bin
         self._bridge_path = bridge_path
+        # Reuse hooks for nightly: an externally created records directory, a
+        # pre-selected candidate subset and its input root directory.
+        self._provided_records = records
+        self._preselected_files = preselected_files
+        self._pre_skipped = pre_skipped
+        self._transcripts_dir = Path(transcripts_dir).resolve() if transcripts_dir is not None else None
+        # Observable results for callers (nightly writes nightly.json / state from these).
+        self.records: RunRecords | None = None
+        self.estimate: dict[str, Any] | None = None
+        self.exit_code: int | None = None
 
     def _new_records(self, started: datetime) -> RunRecords:
+        if self._provided_records is not None:
+            return self._provided_records
         return RunRecords(self.config.records_dir, started)
 
     def run(self) -> int:
@@ -458,15 +479,59 @@ class Orchestrator:
         print_effective_config(config, out)
 
         # Step 1: validate inputs before creating records or the memory directory.
-        try:
-            files, skipped = discover_transcripts(config.transcripts)
-        except InputError as exc:
-            print(f"Error: {exc}", file=self.err)
-            return EXIT_INPUT
+        if self._preselected_files is not None:
+            files = list(self._preselected_files)
+            skipped = list(self._pre_skipped or [])
+            if not files:
+                print(
+                    "Error: No transcript files found in the selected input set.",
+                    file=self.err,
+                )
+                return EXIT_INPUT
+            if len(files) > MAX_FILES:
+                print(
+                    f"Error: {len(files)} transcript files is more than one run handles "
+                    f"({MAX_FILES}); split them into batches of at most {MAX_FILES} and run again.",
+                    file=self.err,
+                )
+                return EXIT_INPUT
+        else:
+            try:
+                files, skipped = discover_transcripts(config.transcripts)
+            except InputError as exc:
+                print(f"Error: {exc}", file=self.err)
+                return EXIT_INPUT
+        input_dir = self._transcripts_dir if self._transcripts_dir is not None else config.transcripts
+
+        # Pre-run cost estimate gate: after input validation (exit 3) and before
+        # creating records / the memory directory / any LLM call.
+        estimate = estimate_files(files, config, started)
+        self.estimate = estimate
+        print_estimate(estimate, out)
+        if not estimate["within_budget"]:
+            over = float(estimate["cost_usd"]["total"]) - float(config.budget_usd)
+            print(
+                f"Error: estimated cost ${estimate['cost_usd']['total']:.4f} exceeds budget "
+                f"${config.budget_usd:.2f} by ${over:.4f}; stopping before creating records, "
+                "the memory directory or calling the LLM.",
+                file=self.err,
+            )
+            self.exit_code = EXIT_BUDGET
+            return EXIT_BUDGET
 
         records = self._new_records(started)
+        self.records = records
         memory_dir = config.memory_dir
-        store = MemoryStore(memory_dir)
+        version_store = VersionStore(
+            config.versions_dir,
+            memory_dir=memory_dir,
+            retention_days=config.version_retention_days,
+            now_fn=self._now,
+        )
+        store = MemoryStore(memory_dir, version_store=version_store)
+        store.version_run_id = records.run_id
+        before_version_count = version_store.record_count()
+        store.ensure_version_baseline()
         files_before = len(store.memory_files_excluding_index()) + (1 if (memory_dir / "_index.md").exists() else 0)
         records.snapshot_memory("memory_before", memory_dir)
         memory_dir.mkdir(parents=True, exist_ok=True)
@@ -474,7 +539,7 @@ class Orchestrator:
         inputs = [{"path": str(f.path), "name": f.name, "size": f.size} for f in files]
         total_bytes = sum(f.size for f in files)
         transcripts_record = {
-            "dir": str(config.transcripts),
+            "dir": str(input_dir),
             "count": len(files),
             "total_bytes": total_bytes,
             "files": inputs,
@@ -504,7 +569,7 @@ class Orchestrator:
         records.write_text("work_request.txt", work_text)
 
         print(
-            f"Transcripts: {len(files)} file(s), {total_bytes:,} bytes from {config.transcripts}",
+            f"Transcripts: {len(files)} file(s), {total_bytes:,} bytes from {input_dir}",
             file=out,
         )
         for item in skipped:
@@ -525,7 +590,7 @@ class Orchestrator:
             thread_runner = self._thread_runner
         else:
             runner = AgentRunner(
-                config, store, config.transcripts, llm, inputs=inputs
+                config, store, input_dir, llm, inputs=inputs, run_id=records.run_id
             )
             thread_runner = runner.run_thread
 
@@ -749,6 +814,19 @@ class Orchestrator:
         ended = self._now()
         duration = (ended - started).total_seconds()
         status = "success" if exit_code == EXIT_OK else ("budget_exceeded" if exit_code == EXIT_BUDGET else "failed")
+        try:
+            all_version_records = version_store.read_records()
+        except Exception:
+            all_version_records = []
+        new_version_records = all_version_records[before_version_count:]
+        prune_result = version_store.prune_expired(now=ended)
+        versions_section = {
+            "captured": len(new_version_records),
+            "pruned_versions": int(prune_result.get("pruned_versions", 0)),
+            "pruned_blobs": int(prune_result.get("pruned_blobs", 0)),
+            "first_id": new_version_records[0].get("id") if new_version_records else None,
+            "last_id": new_version_records[-1].get("id") if new_version_records else None,
+        }
         usage_snapshot = ledger.snapshot()
         usage_snapshot["budget_usd"] = config.budget_usd
         usage_snapshot["budget_exceeded"] = bool(budget_exceeded or usage_snapshot.get("budget_exceeded"))
@@ -822,6 +900,8 @@ class Orchestrator:
                 "print_reply": printed_reply,
                 "printed_matches_script": printed_matches,
             },
+            "estimate": estimate,
+            "versions": versions_section,
             "usage": usage_snapshot,
             "warnings": warnings,
             "problems": problems,
@@ -840,6 +920,7 @@ class Orchestrator:
         records.write_json("report.json", report)
         records.write_text("report.md", render_markdown(report))
         print_summary(report, out)
+        self.exit_code = exit_code
         return exit_code
 
 

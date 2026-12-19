@@ -6,6 +6,7 @@
 # Run outputs (contain transcripts / memory text)
 records/
 memory_store/
+memory_versions/
 
 # Python
 __pycache__/

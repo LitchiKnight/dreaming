@@ -273,6 +273,35 @@ def _render_header(model: dict[str, Any]) -> str:
     memory_html = "".join(
         f"<tr><th>{_e(label)}</th><td>{value}</td></tr>" for label, value in memory_rows
     )
+    ctx = model.get("context_refresh") or {}
+    if ctx.get("recorded"):
+        ctx_status = str(ctx.get("status") or "unknown")
+        ctx_badge = {
+            "ok": "badge-ok",
+            "failed": "badge-failed",
+        }.get(ctx_status, "badge-unknown")
+        ctx_status_html = f'<span class="badge {ctx_badge}">{_e(ctx_status)}</span>'
+        entries = (
+            f"{ctx.get('entries_shown') if ctx.get('entries_shown') is not None else '—'}"
+            f"/{ctx.get('entries_total') if ctx.get('entries_total') is not None else '—'}"
+        )
+    else:
+        ctx_status_html = '<span class="badge badge-unknown">未记录</span>'
+        entries = "—"
+    ctx_rows = [
+        ("状态", ctx_status_html),
+        ("更新时间 (UTC)", _e(ctx.get("updated_at") or "—")),
+        (
+            "退出码",
+            _e(ctx.get("exit_code") if ctx.get("exit_code") is not None else "—"),
+        ),
+        ("条目 (显示/总数)", _e(entries)),
+        ("输出文件", _e(ctx.get("output_path") or "—")),
+        ("错误", _e(ctx.get("error") or "—")),
+    ]
+    ctx_html = "".join(
+        f"<tr><th>{_e(label)}</th><td>{value}</td></tr>" for label, value in ctx_rows
+    )
     return f"""
 <header class="page-header">
   <h1>dreaming 每晚监测看板</h1>
@@ -285,6 +314,10 @@ def _render_header(model: dict[str, Any]) -> str:
     <section class="panel">
       <h2>记忆与版本概览</h2>
       <table class="kv">{memory_html}</table>
+    </section>
+    <section class="panel">
+      <h2>最近 context 刷新</h2>
+      <table class="kv">{ctx_html}</table>
     </section>
   </div>
 </header>

@@ -273,6 +273,7 @@ def test_status_tolerates_missing_and_corrupt_data(tmp_path, capsys):
     assert data["alerts"] == {
         "latest_status": "unknown",
         "latest_failed": False,
+        "latest_context_failed": False,
         "recent_failures": [],
         "recent_warnings_or_problems": [],
         "has_issue": False,

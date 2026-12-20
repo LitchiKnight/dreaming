@@ -22,6 +22,7 @@
 | nightly 日志 | `~/.cache/dreaming/nightly/<UTC 时间戳>.log` | 人读日志（不参与解析），可能含 transcript/记忆摘录，不自动清理。 |
 | 记忆目录 | `memory_store/`（`--memory-dir`） | 只读统计：Markdown 文件数、`_index.md` 条目数、索引一致性。 |
 | 记忆版本 | `memory_versions/`（`--versions-dir`） | 只读读取 `versions.jsonl` 得到版本总数与最新版本 id；`status` **不会**触发 prune、不会创建/改写锁文件。 |
+| context 刷新状态 | `~/.cache/dreaming/context_refresh.json`（`DREAMING_CONTEXT_STATE_FILE`） | 由 `context --out FILE` 在每次成功/失败退出时原子写入（0600，schema `dreaming.context_refresh/v1`）；`status`/看板只读展示最近一次刷新状态。缺失/损坏不崩溃（见 `issues`）。 |
 | HTML 看板 | `records/dashboard.html`（`--dashboard-html`） | 单文件自包含看板；每次非 dry-run `nightly` 结束自动重建，也可用 `status --html` 按需重建。 |
 
 ### `report.json` 关键字段（`status` 使用）
@@ -66,6 +67,33 @@
 - 文件权限 0600、父目录 0700；追加在文件锁内完成，只增不改；
 - `--dry-run` 不写历史；历史写入失败只记日志与警告，**不改变 nightly 退出码**。
 
+### `context_refresh.json`（`dreaming.context_refresh/v1`）
+
+`context --out FILE` 在每次运行结束时无论成功或失败（`ContextError`、写入失败等）都会原子写入（0600）该状态文件；
+纯 stdout 的 `context` 不写状态文件。字段：
+
+```json
+{
+  "schema": "dreaming.context_refresh/v1",
+  "updated_at": "2026-12-19T01:00:20Z",
+  "status": "ok",
+  "exit_code": 0,
+  "output_path": "/Users/you/.claude/dreaming_memory_context.txt",
+  "entries_shown": 5,
+  "entries_total": 33,
+  "context_max_entries": 5,
+  "context_ranking": "enabled",
+  "error": ""
+}
+```
+
+- `status` 为 `ok` 或 `failed`；`error` 成功时为空串，失败时为原因摘要（不含 secret；状态文件写入失败本身
+  只在 stderr 打警告，不改变 `context` 原退出码）。
+- `entries_shown`/`entries_total` 是条目计数（成功时 `shown = min(max_entries, total)`；失败时为 0 / 可读到的总数）。
+- 默认路径 `~/.cache/dreaming/context_refresh.json`，可用 `DREAMING_CONTEXT_STATE_FILE` 覆盖；wrapper 无需额外参数，
+  `context --out` 会自动写入。
+- `status` 读取时：文件缺失按“未记录”处理（不报错）；损坏/非对象/错误 schema/非法 status 跳过并在 `issues` 注明。
+
 ### 状态文件、日志与版本库
 
 - `~/.cache/dreaming/nightly.json`：见上表；损坏的状态文件仍是 nightly 的配置错误（exit 2），
@@ -96,6 +124,7 @@ python3 run_dream.py status [--last N] [--kind all|nightly|run] [--json] [--html
 - `--nightly-log-dir` / `DREAMING_NIGHTLY_LOG_DIR`（默认 `~/.cache/dreaming/nightly`）
 - `--nightly-history-file` / `DREAMING_NIGHTLY_HISTORY_FILE`（默认 `~/.cache/dreaming/nightly_history.jsonl`）
 - `--dashboard-html` / `DREAMING_DASHBOARD_HTML`（默认 `records/dashboard.html`，相对路径按项目根解析）
+- context 刷新状态文件通过 `DREAMING_CONTEXT_STATE_FILE`（env/`.env`，默认 `~/.cache/dreaming/context_refresh.json`）指定，`status` 无专用 CLI 参数。
 
 ### 数据合并与容错
 
@@ -115,13 +144,14 @@ python3 run_dream.py status [--last N] [--kind all|nightly|run] [--json] [--html
 
 1. **状态头**：生成时间（UTC）；nightly state（`last_status`、`last_run`、`last_finished_at`、
    `last_attempt_at`、`last_exit_code`、`last_records_dir`）；记忆概览（`memory_dir`、文件数、
-   `_index.md` 条目数、索引一致性）；版本总数/最新版本 id；最近 7 天、最近 30 天与全量的汇总
+   `_index.md` 条目数、索引一致性）；版本总数/最新版本 id；最近 context 刷新（`Context refresh: status=... updated_at=... exit_code=... entries=shown/total output=...` 或 `not recorded`）；最近 7 天、最近 30 天与全量的汇总
    （run 次数、成功/失败/nothing 次数、处理数、失败数、总 tokens、总预估/实际费用、最近成功时间）。
 2. **运行表**（最近 N 条，按时间倒序，UTC 标注）：时间、kind、status、exit code、窗口 since、
    候选/预期/处理/失败数（`Cand/Exp/Proc/Fail`）、耗时、tokens、预估费用、实际费用、记忆变化
    （files before→after、index entries before→after）、versions 捕获数、warnings/problems 数、
    records 目录。
-3. **异常区**：最新 nightly 失败提示、上次失败（时间/退出码/原因摘要/记录目录）、最近 7 天失败列表、
+3. **异常区**：最新 nightly 失败提示、最近 context 刷新失败提示（`latest_context_failed`）、上次失败
+   （时间/退出码/原因摘要/记录目录）、最近 7 天失败列表、
    最近 7 天 warnings 或 problems 非零的 run 列表、数据读取问题（`issues`）。
 4. **路径**：最新存在的 `report.md` 与看板 HTML 路径（存在时）。
 
@@ -140,6 +170,19 @@ stdout 只输出一个 JSON 对象：
     "last_attempt_at": "2026-12-19T01:00:00Z",
     "last_exit_code": 0,
     "last_records_dir": "/path/records/20261219T010000Z"
+  },
+  "context_refresh": {
+    "recorded": true,
+    "path": "/Users/you/.cache/dreaming/context_refresh.json",
+    "status": "ok",
+    "updated_at": "2026-12-19T01:00:20Z",
+    "exit_code": 0,
+    "output_path": "/Users/you/.claude/dreaming_memory_context.txt",
+    "entries_shown": 5,
+    "entries_total": 33,
+    "context_max_entries": 5,
+    "context_ranking": "enabled",
+    "error": null
   },
   "memory": {"dir": "/path/memory_store", "files": 17, "index_entries": 17, "index_consistent": true},
   "versions": {"total": 162, "latest_id": "v-20261219T010001000000Z-0001"},
@@ -167,6 +210,7 @@ stdout 只输出一个 JSON 对象：
   "alerts": {
     "latest_status": "ok",
     "latest_failed": false,
+    "latest_context_failed": false,
     "recent_failures": [],
     "recent_warnings_or_problems": [],
     "has_issue": false
@@ -182,15 +226,17 @@ stdout 只输出一个 JSON 对象：
 | `schema` | 固定 `dreaming.status/v1`。 |
 | `generated_at` | 生成时间（UTC ISO）。 |
 | `nightly_state` | 读取 nightly 状态文件；缺失/损坏时为全 `null`（损坏时在 `issues` 说明）。 |
+| `context_refresh` | 只读读取 `context_state_file`（默认 `~/.cache/dreaming/context_refresh.json`）：`recorded`（文件存在且合法）、`path`、`status`（`ok\|failed\|null`）、`updated_at`、`exit_code`、`output_path`、`entries_shown`、`entries_total`、`context_max_entries`、`context_ranking`、`error`。缺失时 `recorded=false` 其余为 `null`（不报错）；损坏/错误 schema/非法 status 跳过并记入 `issues`。 |
 | `memory` | 记忆目录只读概览：`dir`、Markdown 文件数 `files`、`_index.md` 条目数 `index_entries`、`index_consistent`（`_index.md` 存在、无缺失/悬空条目且记忆文件数 == 条目数时为 `true`）。 |
 | `versions` | 版本库只读概览：合法版本记录总数 `total`、最后一条记录的 `id`（`latest_id`，无则 `null`）。 |
 | `summary` | 全量合并运行（去重后）的汇总：`runs_total`、`ok`（status=success）、`failed`、`nothing`、`processed_total`、`failures_total`、`tokens_total`（prompt + completion tokens）、`cost_estimate_usd`（`estimate.cost_usd.total` 之和）、`cost_actual_usd`（`usage.total.estimated_cost_usd` 之和）、`last_success_at`；`last_7d` / `last_30d` 为按 `generated_at` 往前 7 / 30 天（UTC）的同结构汇总。 |
 | `runs[]` | 最近运行（按时间倒序，受 `--kind`/`--last` 过滤）。字段与 `report.json` 对齐：`ts`、`kind`、`status`（`success\|failed\|nothing`）、`exit_code`、`records_dir`、`started_at`、`ended_at`、`duration_s`、`window_since`、`since_source`（`cli\|state\|default_24h\|null`）、`candidates`、`expected_inputs`、`processed`、`failures`、`tokens_total`、`cost_estimate_usd`、`cost_actual_usd`、`memory_files_before/after`、`index_entries_before/after`、`versions_captured`、`warnings_count`、`problems_count`、`failure_summary`（失败短摘要，≤200 字符，不泄漏 key，成功/`nothing` 为 `null`）。附加字段：`warnings` / `problems`（最多 20 条，每条截断 ≤500 字符，已脱敏）、`source`（`records\|history`）。历史补充行（`nothing`/失败夜无 records）除 `ts/status/exit_code/window_since/since_source/candidates/duration_s/failure_summary/records_dir` 外数值字段为 0 / `null`。 |
 | `alerts.latest_status` | 最新一次 nightly 的状态：`ok` / `nothing` / `failed` / `unknown`（来自最新 nightly 运行行；无运行行时回退到状态文件的 `last_status`）。 |
 | `alerts.latest_failed` | `latest_status == "failed"`。 |
+| `alerts.latest_context_failed` | 最近一次 context 刷新状态为 `failed` 时为 `true`；状态文件缺失、`ok` 或损坏（未记录）时为 `false`（不误报）。 |
 | `alerts.recent_failures` | 最近 **7 天（UTC，与 `--last` 无关）** 内 `status=failed` 的运行（含手动 run）：`ts`、`exit_code`、`records_dir`、`reason`（≤200 字符短摘要，来自 problems/engine failures/exit code，已脱敏）。 |
 | `alerts.recent_warnings_or_problems` | 最近 7 天（UTC）内 `warnings_count > 0` 或 `problems_count > 0` 的运行：`ts`、`warnings_count`、`problems_count`、`records_dir`。 |
-| `alerts.has_issue` | `latest_failed` 或 `recent_failures` 或 `recent_warnings_or_problems` 任一非空。 |
+| `alerts.has_issue` | `latest_failed`、`latest_context_failed`、`recent_failures` 或 `recent_warnings_or_problems` 任一为真/非空。 |
 | `issues`（附加） | 数据读取问题列表（损坏的 report.json / nightly.json / history 行 / versions 行 / state 文件等），字符串数组。 |
 | `dashboard_html` 等（仅 `--html --json`） | `dashboard_html` 为看板路径；`dashboard_html_written` 为是否写成功；失败时附加 `dashboard_error`。 |
 
@@ -210,7 +256,8 @@ stdout 只输出一个 JSON 对象：
 - 权限与原子写：先写同目录临时文件再 `rename`，最终文件权限 0600，父目录不存在时自动创建。
   看板生成失败只记录日志/警告（stderr），不改变 `nightly` 退出码。
 - 内容：
-  1. 头部：生成时间、最新 nightly 状态（时间/status/exit code/records 目录）、记忆与版本概览；
+  1. 头部：生成时间、最新 nightly 状态（时间/status/exit code/records 目录）、记忆与版本概览、
+     最近 context 刷新（状态徽标、更新时间、退出码、显示/总条目数、输出路径、错误；缺失显示「未记录」）；
   2. 汇总卡：最近 7 天 / 30 天（运行次数、成功/失败/nothing、处理 transcript 总数、失败总数、
      总 tokens、总预估费用、总实际费用、最近成功时间）；
   3. 内联 SVG 图表：最近 30 天每日 tokens、每日费用（预估 vs 实际）、每日处理 vs 失败数
@@ -308,3 +355,6 @@ orca automations create --bot <bot名> --name 'dreaming 失败提醒' --trigger 
   `nightly_history.jsonl` + 状态文件：`status` 仍会把它列为 `kind=nightly` 的失败行并使
   `alerts.latest_failed=true`。
 - 失败提醒只依赖 `status --json` 的稳定字段；自动化不得修改任何 dreaming 数据。
+- 可选：模板/自动化也可检查 `alerts.latest_context_failed` 与 `context_refresh`（`status`、`updated_at`、
+  `output_path`、`entries_shown`/`entries_total`、`error`），在 context 刷新失败时给出提示；`latest_context_failed`
+  只在最近一次 `context --out` 以失败退出并写入状态文件时为 `true`（缺失或损坏的状态文件不会误报）。

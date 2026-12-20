@@ -37,6 +37,7 @@ def test_autouse_fixture_isolates_home_and_default_paths(tmp_path):
         "nightly_log_dir",
         "nightly_history_file",
         "usage_stats_file",
+        "context_state_file",
         "dashboard_html",
     ):
         value = getattr(cfg, name)
@@ -68,6 +69,7 @@ def test_helpers_make_config_isolates_every_runtime_path(tmp_path):
         "nightly_log_dir",
         "nightly_history_file",
         "usage_stats_file",
+        "context_state_file",
         "dashboard_html",
     ):
         value = getattr(cfg, name)

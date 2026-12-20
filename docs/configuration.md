@@ -45,6 +45,7 @@ left at its default. This page is the full reference; a test
 | context_max_entries | context: --max-entries; reader: --inject-max-entries | DREAMING_CONTEXT_MAX_ENTRIES | integer | 5 | 1–500 | Maximum number of memory entries in `context` output and `reader` default injection, counted by `_index.md` `[[slug]] — description` entry lines; each entry is output in full without truncating its description. | 5 |
 | context_ranking | context: --context-ranking; reader: --context-ranking | DREAMING_CONTEXT_RANKING | enum | enabled | enabled \| disabled | Rank memory index entries in `context` output and `reader` injection by usage frequency plus structural importance (enabled), or keep the original `_index.md` order and grouping limited to the first `context_max_entries` entries (disabled; byte-for-byte when the index fits). `usage` still works when disabled. | enabled |
 | usage_stats_file | — | DREAMING_USAGE_STATS_FILE | path | ~/.cache/dreaming/memory_usage.json | file path (written 0600, atomic) | Aggregated memory usage statistics written by `usage` and read by `context`/`reader` for usage-based ranking (only slugs, counts, weighted scores and timestamps; never transcript text). | ~/.cache/dreaming/memory_usage.json |
+| context_state_file | — | DREAMING_CONTEXT_STATE_FILE | path | ~/.cache/dreaming/context_refresh.json | file path (written 0600, atomic) | State file written by `context --out FILE` for every success/failure exit (schema `dreaming.context_refresh/v1`) and read read-only by `status` / the dashboard to surface the latest context refresh. Not written by plain stdout `context`. | ~/.cache/dreaming/context_refresh.json |
 | reader_model | --reader-model | DREAMING_READER_MODEL | string | — (required) | non-empty model name | Model for the read-only `reader` project-assistant session. Required for commands that call the LLM (`run`, `reader`, non-dry-run `nightly`) and for `estimate`; no default. | deepseek-flash |
 | reader_max_turns | --reader-max-turns | DREAMING_READER_MAX_TURNS | integer | 12 | 1–100 | Maximum model turns for the `reader` session (CLI alias: --max-turns); when the reader has not answered by then it fails with exit code 1. | 12 |
 | nightly_state_file | --nightly-state-file | DREAMING_NIGHTLY_STATE_FILE | path | ~/.cache/dreaming/nightly.json | file path (written 0600, atomic) | State file for `nightly`: remembers the last successful run start (window since), status and exit code. Created on first non-dry run; a corrupt file is a configuration error (exit 2). | ~/.cache/dreaming/nightly.json |
@@ -162,6 +163,19 @@ left at its default. This page is the full reference; a test
   timestamps are stored; never transcript text, queries or secrets. Missing file = silent
   structural-only ranking; a corrupt file falls back to structural-only ranking with a
   one-line warning on stderr.
+- **context_state_file**: written atomically (0600) by `context --out FILE` on every exit
+  path (success, `ContextError`, write failure) with schema `dreaming.context_refresh/v1`
+  (`schema`, `updated_at` UTC ISO, `status` `ok|failed`, `exit_code`, absolute
+  `output_path`, `entries_shown`, `entries_total`, `context_max_entries`,
+  `context_ranking`, `error` — empty on success, never a secret). A failure to write this
+  state file only prints a warning and never changes the `context` exit code. Plain
+  stdout `context` (no `--out`) writes no state file and has no side effects. `status` /
+  `status --json` read it read-only (`context_refresh` field; missing = not recorded,
+  corrupt = skipped and noted in `issues`), set `alerts.latest_context_failed=true` when
+  the latest refresh failed, and the HTML dashboard shows the latest refresh status. The
+  deployment wrapper only needs `context --out ...` — no extra flags — for the state file
+  to be written at the default path; use `DREAMING_CONTEXT_STATE_FILE` (env/`.env`) to
+  relocate it.
 - **reader_model / reader_max_turns**: the reader session uses `reader_model` and fails
   with exit 1 after `reader_max_turns` turns without an answer. `--max-turns` is accepted
   as an alias of `--reader-max-turns`.
@@ -244,7 +258,7 @@ variables or `.env` entries):
 | Command | Option | Meaning |
 | --- | --- | --- |
 | `context` | `--max-entries N` | Maximum number of memory entries shown (maps to `context_max_entries`, default 5, range 1–500); each entry is output in full. |
-| `context` | `--out FILE` | Write the context text to FILE atomically with mode 0600 instead of stdout. |
+| `context` | `--out FILE` | Write the context text to FILE atomically with mode 0600 instead of stdout. On every success/failure exit also writes the `dreaming.context_refresh/v1` state file (`context_state_file` / `DREAMING_CONTEXT_STATE_FILE`). |
 | `context` / `reader` | `--context-ranking enabled\|disabled` | Ranking mode for context output / reader injection (maps to `context_ranking`, default `enabled`). `disabled` restores the original `_index.md` order and `## <domain>` grouping limited to the first `context_max_entries` entries (byte-for-byte when the index fits). |
 | `usage` | `--source DIR` | Session log directory searched recursively for `**/*.jsonl` (default `~/.claude/projects`; read-only). |
 | `usage` | `--window-days N` | Include only sessions whose last valid record time is within the last N days (integer 1–365, default 30). |
@@ -385,6 +399,9 @@ python run_dream.py --run-timeout-minutes 30
 ```bash
 python run_dream.py context > memory_context.txt
 python run_dream.py context --max-entries 10 --out /tmp/memory_context.txt
+# with --out, a context_refresh.json state file is also written (default
+# ~/.cache/dreaming/context_refresh.json; DREAMING_CONTEXT_STATE_FILE overrides)
+python run_dream.py status --json      # shows context_refresh and alerts.latest_context_failed
 DREAMING_CONTEXT_MAX_ENTRIES=10 python run_dream.py reader --question "What do we know about tidewick?" --no-inject
 ```
 
@@ -492,6 +509,7 @@ DREAMING_READER_MODEL=deepseek-flash
 # DREAMING_CONTEXT_MAX_ENTRIES=5
 # DREAMING_CONTEXT_RANKING=enabled
 # DREAMING_USAGE_STATS_FILE=~/.cache/dreaming/memory_usage.json
+# DREAMING_CONTEXT_STATE_FILE=~/.cache/dreaming/context_refresh.json
 # DREAMING_READER_MAX_TURNS=12
 # DREAMING_NIGHTLY_STATE_FILE=~/.cache/dreaming/nightly.json
 # DREAMING_NIGHTLY_LOG_DIR=~/.cache/dreaming/nightly

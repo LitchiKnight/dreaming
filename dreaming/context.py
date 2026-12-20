@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import os
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TextIO
 
-from .config import Config
+from .config import Config, redact_secret
 from .filedb import INDEX_ENTRY_RE
-from .fsutil import atomic_write_text
+from .fsutil import atomic_write_json, atomic_write_text, iso_utc
 from .ranking import IndexEntry, parse_index_entries, rank_entries
 from .usage import load_usage_stats
 
@@ -21,6 +22,8 @@ HEADER_TEMPLATE = (
 
 DEFAULT_MAX_ENTRIES = 5
 EXIT_CONTEXT_ERROR = 3
+STATE_SCHEMA = "dreaming.context_refresh/v1"
+STATE_ERROR_MAX = 500
 
 
 class ContextError(ValueError):
@@ -180,6 +183,42 @@ def build_context(
     )
 
 
+def _count_index_entries(memory_dir: Path) -> int:
+    try:
+        text = (Path(memory_dir) / "_index.md").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return 0
+    return sum(1 for line in text.splitlines() if INDEX_ENTRY_RE.match(line))
+
+
+def _write_context_state(
+    state_file: Path,
+    *,
+    status: str,
+    exit_code: int,
+    output_path: Path | None,
+    entries_shown: int,
+    entries_total: int,
+    max_entries: int,
+    context_ranking: str,
+    error: str,
+    now: datetime,
+) -> None:
+    payload = {
+        "schema": STATE_SCHEMA,
+        "updated_at": iso_utc(now),
+        "status": status,
+        "exit_code": int(exit_code),
+        "output_path": str(output_path) if output_path is not None else "",
+        "entries_shown": int(entries_shown),
+        "entries_total": int(entries_total),
+        "context_max_entries": int(max_entries),
+        "context_ranking": str(context_ranking),
+        "error": error[:STATE_ERROR_MAX],
+    }
+    atomic_write_json(state_file, payload, mode=0o600)
+
+
 def run_context(
     config: Config,
     *,
@@ -187,11 +226,26 @@ def run_context(
     out_path: Path | str | None = None,
     out: TextIO | None = None,
     err: TextIO | None = None,
+    state_path: Path | str | None = None,
+    now_fn=None,
 ) -> int:
-    """``context`` subcommand: print or write the context text (offline, no key)."""
+    """``context`` subcommand: print or write the context text (offline, no key).
+
+    With ``--out FILE`` a ``dreaming.context_refresh/v1`` state file is written
+    atomically (0600) on every exit path (success, ContextError, write failure); a
+    failure to write the state file is reported as a warning and never changes the
+    context exit code. Plain stdout mode writes no state file and has no side effects.
+    """
     out = out or sys.stdout
     err = err or sys.stderr
-    limit = config.context_max_entries if max_entries is None else max_entries
+    limit = int(config.context_max_entries if max_entries is None else max_entries)
+    target: Path | None = None
+    if out_path is not None:
+        target = Path(out_path).expanduser()
+        if not target.is_absolute():
+            target = target.resolve()
+    error_text = ""
+    exit_code = 0
     try:
         text = build_context(
             config.memory_dir,
@@ -201,17 +255,49 @@ def run_context(
             err=err,
         )
     except ContextError as exc:
-        print(f"Error: {exc}", file=err)
-        return EXIT_CONTEXT_ERROR
-    if out_path is not None:
-        target = Path(out_path).expanduser()
-        if not target.is_absolute():
-            target = target.resolve()
-        try:
-            atomic_write_text(target, text, mode=0o600)
-        except OSError as exc:
-            print(f"Error: could not write {target}: {exc}", file=err)
-            return 1
+        error_text = redact_secret(str(exc), config.api_key)
+        print(f"Error: {error_text}", file=err)
+        exit_code = EXIT_CONTEXT_ERROR
     else:
-        out.write(text)
-    return 0
+        if target is not None:
+            try:
+                atomic_write_text(target, text, mode=0o600)
+            except OSError as exc:
+                error_text = redact_secret(
+                    f"could not write {target}: {exc}", config.api_key
+                )
+                print(f"Error: {error_text}", file=err)
+                exit_code = 1
+        else:
+            out.write(text)
+
+    if target is not None:
+        if state_path is not None:
+            state_file = Path(state_path).expanduser()
+            if not state_file.is_absolute():
+                state_file = state_file.resolve()
+        else:
+            state_file = Path(config.context_state_file)
+        entries_total = _count_index_entries(config.memory_dir)
+        entries_shown = min(limit, entries_total) if exit_code == 0 and entries_total >= 0 else 0
+        now = now_fn() if now_fn is not None else datetime.now(UTC)
+        try:
+            _write_context_state(
+                state_file,
+                status="ok" if exit_code == 0 else "failed",
+                exit_code=exit_code,
+                output_path=target,
+                entries_shown=entries_shown,
+                entries_total=entries_total,
+                max_entries=limit,
+                context_ranking=config.context_ranking,
+                error="" if exit_code == 0 else error_text,
+                now=now,
+            )
+        except Exception as exc:  # noqa: BLE001 - state write must never mask exit code
+            warning = redact_secret(str(exc), config.api_key)
+            print(
+                f"Warning: could not write context state file {state_file}: {warning}",
+                file=err,
+            )
+    return exit_code

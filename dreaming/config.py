@@ -339,6 +339,21 @@ CONFIG_SPECS: tuple[ConfigSpec, ...] = (
         example="~/.cache/dreaming/memory_usage.json",
     ),
     ConfigSpec(
+        key="context_state_file",
+        cli=None,
+        env="DREAMING_CONTEXT_STATE_FILE",
+        kind="path",
+        default="~/.cache/dreaming/context_refresh.json",
+        range_text="file path (written 0600, atomic)",
+        description=(
+            "State file written by `context --out FILE` for every success/failure exit "
+            "(schema `dreaming.context_refresh/v1`) and read read-only by `status` / the "
+            "dashboard to surface the latest context refresh. Not written by plain "
+            "stdout `context`."
+        ),
+        example="~/.cache/dreaming/context_refresh.json",
+    ),
+    ConfigSpec(
         key="reader_model",
         cli="--reader-model",
         env="DREAMING_READER_MODEL",
@@ -533,6 +548,9 @@ class Config:
         default_factory=lambda: Path.home() / ".cache" / "dreaming" / "memory_usage.json"
     )
     reader_model: str | None = None
+    context_state_file: Path = field(
+        default_factory=lambda: Path.home() / ".cache" / "dreaming" / "context_refresh.json"
+    )
     reader_max_turns: int = 12
     nightly_state_file: Path = field(default_factory=lambda: Path.home() / ".cache" / "dreaming" / "nightly.json")
     nightly_log_dir: Path = field(default_factory=lambda: Path.home() / ".cache" / "dreaming" / "nightly")
@@ -898,6 +916,7 @@ def resolve_config(
         context_ranking=values["context_ranking"],
         usage_stats_file=values["usage_stats_file"],
         reader_model=values.get("reader_model"),
+        context_state_file=values["context_state_file"],
         reader_max_turns=values["reader_max_turns"],
         nightly_state_file=values["nightly_state_file"],
         nightly_log_dir=values["nightly_log_dir"],

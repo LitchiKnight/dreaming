@@ -196,6 +196,9 @@ python3 run_dream.py status --json --html            # stdout 纯 JSON，看板�
 ```
 
 `status` 离线、只读、不需要 API key；`--html` 按需重建看板，每次非 dry-run `nightly` 也会自动更新。
+`status` 同时展示最近一次 `context --out` 刷新状态（`context_refresh` 字段 / 看板面板 / `alerts.latest_context_failed`）：
+`context --out` 无论成功/失败都会写 `~/.cache/dreaming/context_refresh.json`（`DREAMING_CONTEXT_STATE_FILE` 可改），
+纯 stdout 的 `context` 不写任何状态文件。
 相关配置：`--nightly-history-file` / `DREAMING_NIGHTLY_HISTORY_FILE`（默认 `~/.cache/dreaming/nightly_history.jsonl`）与
 `--dashboard-html` / `DREAMING_DASHBOARD_HTML`（默认 `records/dashboard.html`）。
 字段说明、看板打开方式与 Orca 定时摘要/失败提醒的自动化模板见 **[docs/monitoring.md](docs/monitoring.md)**。

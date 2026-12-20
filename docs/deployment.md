@@ -68,7 +68,9 @@ chmod 700 "$LOG_DIR" 2>/dev/null || true
 - **不要把 `--since` 写进定时命令**（否则每晚都从同一时间重跑）。
 - `nightly` 失败时保留旧 `dreaming_memory_context.txt`，不要用失败窗口的未完成结果刷新注入。
 - `context` 不再有字符上限参数：默认按 A+C 排序取前 5 条完整条目（`--max-entries N` /
-  `DREAMING_CONTEXT_MAX_ENTRIES` 可调，1–500）；`--out` 写入文件权限 0600。
+  `DREAMING_CONTEXT_MAX_ENTRIES` 可调，1–500）；`--out` 写入文件权限 0600，并在每次成功/失败退出时原子写入
+  context 刷新状态文件 `~/.cache/dreaming/context_refresh.json`（`DREAMING_CONTEXT_STATE_FILE` 可改；无需改 wrapper 参数），
+  `status`/`status --json`/看板可看到最近刷新状态与 `alerts.latest_context_failed`。
 - `usage` 刷新使用统计（`~/.cache/dreaming/memory_usage.json`），失败不会阻断 `context`（会回退纯结构排序）。
 - 先 `zsh -n ~/.local/bin/dreaming-nightly.sh` 检查语法，再**手动运行一次该脚本**确认全流程（注意会真实调用 LLM 并计费）
   或先按第 4 节单步验证预算与输出。
@@ -213,10 +215,14 @@ launchctl bootout gui/$(id -u)/com.example.dreaming.nightly
   1. `python3 run_dream.py --help` / 各子命令 `--help`，检查 CLI/配置是否有不兼容变化（例如曾经移除 `--max-chars`）；
   2. 更新 wrapper 中受影响的参数，`zsh -n` 检查语法；
   3. 手动运行 `run_dream.py usage` 与 `run_dream.py context --out ~/.claude/dreaming_memory_context.txt`，确认退出码 0、
-     注入文件长度/条目/截断说明符合预期；
+     注入文件长度/条目/截断说明符合预期，并检查 `~/.cache/dreaming/context_refresh.json` 已写入（`status=ok`、
+     `entries_shown`/`entries_total`、`exit_code=0`）且 `python3 run_dream.py status --json` 的 `context_refresh`
+     显示该次刷新、`alerts.latest_context_failed=false`；
   4. 查看 `~/.cache/dreaming/nightly/cron.log` 中 `nightly exit=`、`usage refresh exit=`、`context refresh exit=`。
-- **context 刷新失败目前不会进入 `status` / 看板 / alerts**（只记在 wrapper 日志）；请定期检查 `cron.log`，或在
-  自己的监控里对 `context refresh exit` 非 0 告警。
+- **context 刷新失败可观测**：`context --out` 失败时也会写入状态文件（`status=failed`、`exit_code`、`error`，不含
+  secret；状态文件写入失败不改变 context 退出码），`status` / `status --json` / 看板显示最近刷新状态，
+  `alerts.latest_context_failed=true`。wrapper 无需新增参数；如使用自定义 `DREAMING_CONTEXT_STATE_FILE`，在 wrapper
+  环境或 `.env` 中保持一致。仍建议同时检查 `cron.log` 中的 `context refresh exit=`（非 0 时 wrapper 以该码退出）。
 - 建议每次升级记录部署的 commit hash、部署日期与验证结果；回滚时同步回滚代码与 wrapper。
 
 ## 9. 环境变量改名迁移（旧版 → 当前）

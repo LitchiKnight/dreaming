@@ -94,6 +94,16 @@ def _assert_no_test_artifacts_in_real_paths():
             problems.append(
                 f"real memory_usage.json contains a pytest temp path: {real_usage}"
             )
+    real_context_state = _REAL_HOME / ".cache" / "dreaming" / "context_refresh.json"
+    if real_context_state.exists():
+        try:
+            context_text = real_context_state.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            context_text = ""
+        if "pytest-of-" in context_text:
+            problems.append(
+                f"real context_refresh.json contains a pytest temp path: {real_context_state}"
+            )
     real_dashboard = _REAL_PROJECT_ROOT / "records" / "dashboard.html"
     if real_dashboard.exists():
         try:
@@ -160,6 +170,7 @@ def _isolate_dreaming_paths(tmp_path, monkeypatch):
         "DREAMING_NIGHTLY_LOG_DIR": cache_dir / "nightly",
         "DREAMING_NIGHTLY_HISTORY_FILE": cache_dir / "nightly_history.jsonl",
         "DREAMING_USAGE_STATS_FILE": cache_dir / "memory_usage.json",
+        "DREAMING_CONTEXT_STATE_FILE": cache_dir / "context_refresh.json",
         "DREAMING_CONTEXT_RANKING": "enabled",
         "DREAMING_CONTEXT_MAX_ENTRIES": "5",
     }

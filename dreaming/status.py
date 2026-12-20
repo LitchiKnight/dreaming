@@ -30,6 +30,7 @@ from .report import format_seconds, format_usd
 STATUS_SCHEMA = "dreaming.status/v1"
 HISTORY_SCHEMA = "dreaming.nightly_history/v1"
 STATE_SCHEMA = "dreaming.nightly_state/v1"
+CONTEXT_STATE_SCHEMA = "dreaming.context_refresh/v1"
 
 DEFAULT_LAST = 10
 MIN_LAST = 1
@@ -202,6 +203,68 @@ def load_state_readonly(path: Path | str) -> tuple[dict[str, Any], list[str]]:
                 out[key] = None
         else:
             out[key] = value if isinstance(value, str) and value else None
+    return out, issues
+
+
+def load_context_state_readonly(path: Path | str) -> tuple[dict[str, Any], list[str]]:
+    """Read the context refresh state file (read-only); missing = not recorded.
+
+    Corrupt/unexpected files are skipped and reported in ``issues``. The returned dict
+    always has the same keys (with ``recorded: False`` and ``null`` values when missing).
+    """
+    target = Path(path)
+    empty: dict[str, Any] = {
+        "recorded": False,
+        "path": str(target),
+        "status": None,
+        "updated_at": None,
+        "exit_code": None,
+        "output_path": None,
+        "entries_shown": None,
+        "entries_total": None,
+        "context_max_entries": None,
+        "context_ranking": None,
+        "error": None,
+    }
+    issues: list[str] = []
+    if not target.exists():
+        return empty, issues
+    try:
+        raw = target.read_text(encoding="utf-8")
+    except OSError as exc:
+        return empty, [_issue("context_refresh", target, f"unreadable: {exc}")]
+    try:
+        obj = json.loads(raw)
+    except (json.JSONDecodeError, ValueError) as exc:
+        return empty, [_issue("context_refresh", target, f"invalid JSON: {exc}")]
+    if not isinstance(obj, dict):
+        return empty, [_issue("context_refresh", target, "not a JSON object")]
+    schema = obj.get("schema")
+    if schema != CONTEXT_STATE_SCHEMA:
+        return empty, [_issue("context_refresh", target, f"unexpected schema {schema!r}")]
+    status = obj.get("status")
+    if status not in ("ok", "failed"):
+        return empty, [_issue("context_refresh", target, f"invalid status {status!r}")]
+    out = dict(empty)
+    out["recorded"] = True
+    out["path"] = str(target)
+    out["status"] = status
+    updated_raw = obj.get("updated_at")
+    if isinstance(updated_raw, str) and _parse_ts(updated_raw) is not None:
+        out["updated_at"] = updated_raw
+    else:
+        issues.append(_issue("context_refresh", target, "invalid updated_at timestamp"))
+    exit_raw = obj.get("exit_code")
+    out["exit_code"] = safe_int(exit_raw, 0) if exit_raw is not None else None
+    output_path = obj.get("output_path")
+    out["output_path"] = output_path if isinstance(output_path, str) and output_path else None
+    for key in ("entries_shown", "entries_total", "context_max_entries"):
+        value = obj.get(key)
+        out[key] = safe_int(value, 0) if value is not None else None
+    ranking = obj.get("context_ranking")
+    out["context_ranking"] = ranking if isinstance(ranking, str) and ranking else None
+    error = obj.get("error")
+    out["error"] = error if isinstance(error, str) else None
     return out, issues
 
 
@@ -650,7 +713,10 @@ def _summarize(runs: list[dict[str, Any]], *, now: datetime | None = None, days:
 
 
 def _build_alerts(
-    runs: list[dict[str, Any]], state: dict[str, Any], now: datetime
+    runs: list[dict[str, Any]],
+    state: dict[str, Any],
+    now: datetime,
+    context_refresh: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     nightly_rows = [row for row in runs if row.get("kind") == "nightly"]
     if nightly_rows:
@@ -695,10 +761,17 @@ def _build_alerts(
                     "records_dir": row.get("records_dir"),
                 }
             )
-    has_issue = bool(latest_failed or recent_failures or recent_warnings)
+    ctx = context_refresh or {}
+    latest_context_failed = bool(
+        ctx.get("recorded") is True and ctx.get("status") == "failed"
+    )
+    has_issue = bool(
+        latest_failed or recent_failures or recent_warnings or latest_context_failed
+    )
     return {
         "latest_status": latest_status,
         "latest_failed": latest_failed,
+        "latest_context_failed": latest_context_failed,
         "recent_failures": recent_failures,
         "recent_warnings_or_problems": recent_warnings,
         "has_issue": has_issue,
@@ -722,21 +795,34 @@ def build_status_model(
         now_dt = now.astimezone(UTC)
 
     state, state_issues = load_state_readonly(config.nightly_state_file)
+    context_refresh, context_issues = load_context_state_readonly(config.context_state_file)
+    if isinstance(context_refresh.get("error"), str) and context_refresh.get("error"):
+        context_refresh["error"] = _clean_text(
+            context_refresh["error"], limit=DETAIL_TEXT_MAX, secret=config.api_key
+        )
     memory = read_memory(config)
     versions, version_issues = read_versions_readonly(config)
     record_rows, record_issues = scan_records(config)
     history_entries, history_issues = read_history(config)
     runs, merge_issues = merge_runs(record_rows, history_entries, config)
-    issues = state_issues + record_issues + history_issues + version_issues + merge_issues
+    issues = (
+        state_issues
+        + context_issues
+        + record_issues
+        + history_issues
+        + version_issues
+        + merge_issues
+    )
 
     summary = _summarize(runs)
     summary["last_7d"] = _summarize(runs, now=now_dt, days=ALERT_WINDOW_DAYS)
     summary["last_30d"] = _summarize(runs, now=now_dt, days=SUMMARY_WINDOW_DAYS)
-    alerts = _build_alerts(runs, state, now_dt)
+    alerts = _build_alerts(runs, state, now_dt, context_refresh)
     return {
         "schema": STATUS_SCHEMA,
         "generated_at": iso_utc(now_dt),
         "nightly_state": state,
+        "context_refresh": context_refresh,
         "memory": memory,
         "versions": versions,
         "summary": summary,
@@ -757,6 +843,7 @@ def status_payload(
         "schema": model["schema"],
         "generated_at": model["generated_at"],
         "nightly_state": model["nightly_state"],
+        "context_refresh": model["context_refresh"],
         "memory": model["memory"],
         "versions": model["versions"],
         "summary": model["summary"],
@@ -886,6 +973,22 @@ def format_status_text(
         f"Versions: total={versions.get('total', 0)} "
         f"latest_id={versions.get('latest_id') or '—'}"
     )
+    ctx = model.get("context_refresh") or {}
+    if ctx.get("recorded"):
+        ctx_line = (
+            f"Context refresh: status={ctx.get('status') or '—'} "
+            f"updated_at={ctx.get('updated_at') or '—'} "
+            f"exit_code={ctx.get('exit_code') if ctx.get('exit_code') is not None else '—'} "
+            f"entries={ctx.get('entries_shown') if ctx.get('entries_shown') is not None else '—'}/"
+            f"{ctx.get('entries_total') if ctx.get('entries_total') is not None else '—'} "
+            f"output={ctx.get('output_path') or '—'} "
+            f"ranking={ctx.get('context_ranking') or '—'}"
+        )
+        if ctx.get("error"):
+            ctx_line += f" error={ctx.get('error')}"
+    else:
+        ctx_line = f"Context refresh: not recorded ({ctx.get('path') or '—'})"
+    lines.append(ctx_line)
     lines.append(_fmt_summary_line("last 7 days", summary.get("last_7d") or {}))
     lines.append(_fmt_summary_line("last 30 days", summary.get("last_30d") or {}))
     lines.append(_fmt_summary_line("all", summary))
@@ -914,6 +1017,12 @@ def format_status_text(
     else:
         lines.append(f"  Latest nightly status: {alerts.get('latest_status')}")
     last_failure = next((row for row in runs_all if row.get("status") == "failed"), None)
+    if alerts.get("latest_context_failed"):
+        lines.append(
+            f"  Latest context refresh FAILED: updated_at={ctx.get('updated_at') or '—'} "
+            f"exit={ctx.get('exit_code') if ctx.get('exit_code') is not None else '—'} "
+            f"error={ctx.get('error') or '—'} output={ctx.get('output_path') or '—'}"
+        )
     if last_failure is not None:
         lines.append(
             f"  Last failure: {last_failure.get('ts')} exit={last_failure.get('exit_code')} "

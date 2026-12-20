@@ -677,6 +677,12 @@ def run_nightly(
 
     # -- dry run -----------------------------------------------------------------
     if dry_run:
+        print(
+            f"Secret redaction: {config.export_secret_redaction} "
+            "(matching secrets in exported transcripts and transcript text sent to the LLM "
+            "will be replaced with [REDACTED]; source files unchanged).",
+            file=tee_out,
+        )
         if has_from:
             try:
                 rows = plan_export(
@@ -813,6 +819,7 @@ def run_nightly(
         return finish_success("nothing", records_dir=None)
 
     # Pre-export estimate on projected rendered transcript sizes (in memory, no files).
+    secret_redaction_enabled = config.export_secret_redaction == "enabled"
     try:
         projected_rows = project_export_sessions(
             source_name=from_source,
@@ -820,6 +827,7 @@ def run_nightly(
             since=since,
             settle_seconds=0,
             now=started,
+            secret_redaction=secret_redaction_enabled,
         )
     except UnknownSourceError as exc:
         print(f"Error: {exc.args[0] if exc.args else exc}", file=tee_err)
@@ -855,6 +863,7 @@ def run_nightly(
             since=since,
             settle_seconds=0,
             now=started,
+            secret_redaction=secret_redaction_enabled,
         )
     except UnknownSourceError as exc:
         print(f"Error: {exc.args[0] if exc.args else exc}", file=tee_err)
@@ -897,7 +906,15 @@ def run_nightly(
             {"path": item.get("source_path"), "reason": item.get("reason")}
             for item in manifest.get("skipped", [])
         ],
+        "secret_redaction": manifest.get("secret_redaction", config.export_secret_redaction),
+        "redacted_total": int(manifest.get("redacted_total", 0) or 0),
     }
+    print(
+        f"Export secret redaction ({export_info['secret_redaction']}): "
+        f"{export_info['redacted_total']} occurrence(s) replaced with [REDACTED] in "
+        f"{len(manifest.get('exported', []))} exported transcript(s).",
+        file=tee_out,
+    )
     exported_files: list[TranscriptFile] = []
     export_candidate_rows: list[dict[str, Any]] = []
     for item in manifest.get("exported", []):

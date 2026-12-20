@@ -432,12 +432,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         if command == "export":
             from .exporters.command import run_export
 
+            try:
+                export_config = resolve_config(
+                    cli={}, require_api_key=False, require_models=False
+                )
+            except ConfigError as exc:
+                print("Configuration error:", file=sys.stderr)
+                for error in exc.errors:
+                    print(f"  - {error}", file=sys.stderr)
+                return EXIT_CONFIG
             return run_export(
                 source_name=namespace.from_source,
                 source_path=namespace.source_path,
                 out_dir=namespace.out_dir,
                 since_text=namespace.since_text,
                 settle_seconds=namespace.settle_seconds,
+                secret_redaction=(export_config.export_secret_redaction == "enabled"),
             )
 
         cli_values = _cli_values_for(command, namespace)

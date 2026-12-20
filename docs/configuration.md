@@ -56,6 +56,7 @@ left at its default. This page is the full reference; a test
 | version_retention_days | --version-retention-days | DREAMING_VERSION_RETENTION_DAYS | integer | 30 | 1–3650 | Days to keep memory versions; older version records and unreferenced blobs are pruned at the end of every run and on every `versions` command. | 30 |
 | instructions | --instructions | DREAMING_INSTRUCTIONS | string | — (unset) | ≤ 4,000 characters after trimming; blank = unset | Optional memory-owner run preferences (what to keep or emphasize and how to organize memory). Injected only into the analyzer and organizer system prompts; does not override the safety and quality rules. Surrounding whitespace is trimmed; cannot be combined with non-empty instructions_file. | This memory helps an assistant work with one person. Organize it around that person's goals, preferences and standing requests. |
 | instructions_file | --instructions-file | DREAMING_INSTRUCTIONS_FILE | path | — (unset) | file path (UTF-8; blank file = unset; missing, unreadable or non-UTF-8 = configuration error) | Path to a UTF-8 file holding the run preferences text (trimmed; a blank file is treated as unset and recorded as no instructions_file; ≤ 4,000 characters). Cannot be combined with non-empty instructions. | instructions.txt |
+| export_secret_redaction | — | DREAMING_EXPORT_SECRET_REDACTION | enum | enabled | enabled \| disabled | High-confidence secret redaction for exported transcripts (`export` / `nightly --from`) and transcript text sent to the LLM (`run` / `nightly`): matching values are replaced with `[REDACTED]`; source files are never modified. `disabled` restores the old behavior (no redaction). Only high-confidence patterns are matched, so narrowing the source and never printing secrets in sessions is still required. | enabled |
 
 ## Notes on specific options
 
@@ -176,6 +177,24 @@ left at its default. This page is the full reference; a test
   deployment wrapper only needs `context --out ...` — no extra flags — for the state file
   to be written at the default path; use `DREAMING_CONTEXT_STATE_FILE` (env/`.env`) to
   relocate it.
+- **export_secret_redaction**: default **`enabled`**. Before writing exported transcripts
+  (`export` and the built-in `nightly --from` export) the rendered plain text has matched
+  secret **values** replaced with `[REDACTED]` (key names/context kept where possible;
+  source `.jsonl` files are never modified; the transcript format contract is unchanged).
+  The same in-memory redaction is applied to transcript text before it is placed in
+  model messages for analyzers/organizers (`run` / `nightly --transcripts` and exported
+  inputs; disk files are never modified). High-confidence patterns only:
+  `sk-...` / `sk-ant-...` API keys (length threshold), GitHub `ghp_`/`gho_`/`ghp...`
+  (`gh[pousr]_...`, `github_pat_...`), Slack `xox?-...`, AWS `AKIA...`, PEM private-key
+  blocks, `Authorization: Bearer <token>` headers, and assignments/JSON entries whose key
+  ends in `API_KEY`/`AUTH_TOKEN`/`TOKEN`/`SECRET`/`PASSWORD` (for example
+  `ANTHROPIC_AUTH_TOKEN=...`, `"api_key": "..."`). Counts (never values) are recorded:
+  `export_manifest.json` per-file `redactions` + `redacted_total`, `nightly.json`
+  `export.redacted_total`, `report.json` `redaction` / `report.md` / terminal lines.
+  **Limits**: only high-confidence patterns are matched, so unusual secret formats are
+  not guaranteed to be caught — still narrow `--source` and never print secrets in
+  sessions. `disabled` restores the old no-redaction behavior (with the corresponding
+  risk that secrets in sessions are exported/sent verbatim).
 - **reader_model / reader_max_turns**: the reader session uses `reader_model` and fails
   with exit 1 after `reader_max_turns` turns without an answer. `--max-turns` is accepted
   as an alias of `--reader-max-turns`.
@@ -458,6 +477,13 @@ dashboard security notes and Orca automation prompt templates.
 python run_dream.py export --from claude-code --source ~/.claude/projects --out /tmp/exported --since 2026-12-19T00:00:00Z
 python run_dream.py --transcripts /tmp/exported --memory-dir /tmp/memory --records-dir /tmp/records
 ```
+
+By default (`DREAMING_EXPORT_SECRET_REDACTION=enabled`) matched secret values in the
+rendered transcript text are replaced with `[REDACTED]` before writing, and
+`export_manifest.json` records per-file `redactions` plus `redacted_total`. Source files
+are never modified. Set `DREAMING_EXPORT_SECRET_REDACTION=disabled` to restore the old
+behavior (not recommended: secrets printed in sessions would be exported and sent to the
+LLM). Only high-confidence patterns are matched.
 
 ### Audit, restore and redact memory versions (`versions`, offline)
 

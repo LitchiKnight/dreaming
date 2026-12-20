@@ -30,6 +30,7 @@ from .llm import BudgetExceededError, LLMClient, LLMError, UsageLedger
 from .pricing import is_peak
 from .promptlib import ANALYZER_NAME, ORGANIZER_NAME, build_work_request
 from .records import RunRecords
+from .redaction import RedactionTracker
 from .report import (
     print_effective_config,
     print_summary,
@@ -746,11 +747,20 @@ class Orchestrator:
         if llm is None:
             llm = LLMClient(config, ledger)
 
+        redaction_tracker = RedactionTracker(
+            enabled=config.export_secret_redaction == "enabled"
+        )
         if self._thread_runner is not None:
             thread_runner = self._thread_runner
         else:
             runner = AgentRunner(
-                config, store, input_dir, llm, inputs=inputs, run_id=records.run_id
+                config,
+                store,
+                input_dir,
+                llm,
+                inputs=inputs,
+                run_id=records.run_id,
+                redaction_tracker=redaction_tracker,
             )
             thread_runner = runner.run_thread
 
@@ -1072,6 +1082,7 @@ class Orchestrator:
                 "printed_matches_script": printed_matches,
             },
             "estimate": estimate,
+            "redaction": redaction_tracker.as_dict(),
             "versions": versions_section,
             "usage": usage_snapshot,
             "warnings": warnings,

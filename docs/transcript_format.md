@@ -145,6 +145,8 @@ Schema `dreaming.export_manifest/v1`:
   "source_path": "/abs/source",
   "since": "2026-12-19T00:00:00Z" ,
   "settle_seconds": 0,
+  "secret_redaction": "enabled",
+  "redacted_total": 2,
   "exported": [
     {
       "source_path": "/abs/source/session.jsonl",
@@ -153,7 +155,8 @@ Schema `dreaming.export_manifest/v1`:
       "events": 42,
       "created": "2026-12-19T00:00:00Z",
       "last_activity": "2026-12-19T00:05:00Z",
-      "status": "written"
+      "status": "written",
+      "redactions": 2
     }
   ],
   "skipped": [
@@ -167,6 +170,12 @@ Schema `dreaming.export_manifest/v1`:
 - `since` is `null` when `--since` was not given.
 - `status` is `written` (new or content changed) or `unchanged` (identical content
   existed; file not rewritten).
+- `secret_redaction` is `enabled` (default) or `disabled`; when enabled, secret values
+  in the rendered plain-text transcript matching the high-confidence patterns
+  (`docs/configuration.md`) are replaced with `[REDACTED]` **before** the file is
+  written (the grammar/labels above are unchanged). `redactions` per exported file and
+  the manifest-level `redacted_total` count replacements; matched values are never
+  written to the manifest, logs or reports. Source `.jsonl` files are never modified.
 - Standard skip reasons used by adapters: `still-active`, `empty`, `no-events`,
   `before-since`, `unsupported-extension`, `unreadable`, or a file-specific reason.
 - Invalid JSON lines are skipped, collected in `warnings`, and never abort the export.

@@ -28,9 +28,13 @@ source logs ──► adapter.discover() ──► [Candidate] ──► adapter
 - **Shared renderer (`dreaming/exporters/render.py`)**: owns every formatting rule —
   labels, spacing, multi-line tool input layout, label-collision escaping, title
   sanitization, deterministic `EVENT` JSON, output file names and their collisions.
-- **Command (`dreaming/exporters/command.py`)**: discovers, parses, renders, writes files
+- **Command (`dreaming/exporters/command.py`)**: discovers, parses, renders, applies the
+  shared high-confidence secret redaction (`dreaming/redaction.py`, controlled by
+  `export_secret_redaction`, default enabled: matched secret values become `[REDACTED]`
+  before the file is written; adapters do not need to handle secrets), writes files
   atomically (0600 in a 0700 directory), keeps unchanged outputs untouched (mtime
-  preserved), and writes `export_manifest.json`.
+  preserved), and writes `export_manifest.json` (including per-file `redactions` and
+  `redacted_total`).
 - **Registry (`dreaming/exporters/__init__.py`)**: maps `--from <name>` to a module.
 
 ## 2. IR (`dreaming/exporters/base.py`)

@@ -377,6 +377,7 @@ class AgentRunner:
         inputs: list[dict[str, Any]] | None = None,
         max_turns: int | None = None,
         run_id: str | None = None,
+        redaction_tracker: Any | None = None,
     ):
         self.config = config
         self.store = store
@@ -385,7 +386,20 @@ class AgentRunner:
         self.inputs = inputs or []
         self.max_turns = max_turns
         self.run_id = run_id
-        self.toolbox = ToolBox(store, self.transcripts_dir)
+        from .redaction import RedactionTracker
+
+        redaction_enabled = config.export_secret_redaction == "enabled"
+        self.redaction_tracker = (
+            redaction_tracker
+            if redaction_tracker is not None
+            else RedactionTracker(enabled=redaction_enabled)
+        )
+        self.toolbox = ToolBox(
+            store,
+            self.transcripts_dir,
+            secret_redaction=redaction_enabled,
+            redaction_tracker=self.redaction_tracker,
+        )
 
     def match_input(self, brief: str) -> tuple[str | None, str | None]:
         """Find which transcript path/name the brief refers to (longest match first)."""

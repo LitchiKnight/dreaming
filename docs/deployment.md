@@ -197,15 +197,26 @@ launchctl bootout gui/$(id -u)/com.example.dreaming.nightly
 
 ## 7. 安全与隐私
 
-- **transcript 原文会发送给你配置的 LLM API 端点**（`DREAMING_BASE_URL`）。`nightly --from claude-code --source ~/.claude/projects`
+- **transcript 文本会发送给你配置的 LLM API 端点**（`DREAMING_BASE_URL`）。`nightly --from claude-code --source ~/.claude/projects`
   会递归读取该目录下所有 `.jsonl` 会话日志，包括 bot、其他 agent 的会话；任何曾出现在这些会话里的内容
-  （打印过的 key/token、个人数据、工具输出）都会被导出并随 transcript 发给 API。
-  - 部署前先检查/限定 `--source`（可以只指向需要蒸馏的项目目录）；不要在会话里打印 secret / `~/.claude/settings.json` 的 env。
-  - 产品自身只对**配置的 API key** 在输出/报告中脱敏（`<redacted>`），不会自动识别或清除 transcript 原文中的其他 secret。
-- 导出目录 `records/<ts>/transcripts_exported/`、运行记录、记忆快照与 nightly 日志都可能含 memory/transcript 摘录，
-  **不会自动清理**；请定期清理不再需要的 `records/<旧时间戳>/` 与 `~/.cache/dreaming/nightly/`，并确保
-  `records/`、`memory_store/`、`memory_versions/` 在 `.gitignore` 中（仓库默认已忽略）。
-- 权限：`.env` 0600；`dreaming_memory_context.txt` 0600；nightly 日志目录 0700 / 日志 0600；导出目录 0700 / 文件 0600。
+  （打印过的 key/token、个人数据、工具输出）都可能被导出并随 transcript 发给 API。
+  - 部署前先检查/限定 `--source`（可以只指向需要蒸馏的项目目录）；**不要在会话里打印 secret / `~/.claude/settings.json` 的 env**。
+  - **导出与发送 LLM 前的 secret 脱敏（默认启用）**：`export_secret_redaction` 默认 `enabled`
+    （`DREAMING_EXPORT_SECRET_REDACTION=disabled` 可关闭，恢复旧行为、风险自担）。导出（`export` / `nightly --from`）
+    在写入 transcript 文件前、以及所有发给模型的 transcript 文本在进入模型消息前，会对渲染后纯文本做高置信检测，
+    把命中的 secret **值**替换为 `[REDACTED]`（尽量保留键名/上下文；不改源 `.jsonl`；格式契约不变）。匹配范围包括
+    `sk-...`/`sk-ant-...` API key、GitHub `gh[pousr]_...`/`github_pat_...`、Slack `xox?-...`、AWS `AKIA...`、
+    PEM 私钥块、`Authorization: Bearer <token>`、以及键名以 `API_KEY`/`AUTH_TOKEN`/`TOKEN`/`SECRET`/`PASSWORD`
+    结尾的赋值/JSON（例如 `ANTHROPIC_AUTH_TOKEN=...`）。命中计数写入 `export_manifest.json`（每文件 `redactions`、
+    `redacted_total`）、`nightly.json` 的 `export` 段、`report.json` 的 `redaction` 段与终端摘要；**不会打印 secret 值**。
+  - **限制**：只匹配高置信模式，无法保证覆盖所有 secret 形态（变形、拆分、编码或自定义格式可能漏检）；**仍需缩小
+    `--source` 范围、不要在会话中打印 secret，并定期审阅 `records/` 与日志**。不要因为默认启用脱敏而放松操作习惯。
+- 导出目录 `records/<ts>/transcripts_exported/`、运行记录（含 `transcripts/` 审计副本）、记忆快照与 nightly 日志都可能含
+  memory/transcript 摘录，**不会自动清理**；请定期清理不再需要的 `records/<旧时间戳>/` 与 `~/.cache/dreaming/nightly/`，
+  并确保 `records/`、`memory_store/`、`memory_versions/` 在 `.gitignore` 中（仓库默认已忽略）。
+  `records/transcripts/` 副本与源输入文件保持原样（不做脱敏改写）。
+- 权限：`.env` 0600；`dreaming_memory_context.txt` 0600；`context_refresh.json` 0600；nightly 日志目录 0700 / 日志 0600；
+  导出目录 0700 / 文件 0600。
 
 ## 8. 升级与版本变更检查项
 

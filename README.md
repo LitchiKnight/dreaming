@@ -19,7 +19,8 @@ wiki 式的长期记忆目录（互链的 Markdown 文件 + 索引），同时�
 - **每晚自动运行**：`nightly` 按时间窗口增量处理，可内置导出 Claude Code 会话日志后直接蒸馏。
 - **可审计可回滚**：每次对记忆的写入都会记录版本，支持查看、对比、恢复与敏感信息 redact。
 - **离线可观测**：`status` 汇总最近运行并输出稳定 JSON，可生成自包含 HTML 看板，不需要 API key。
-- **安全设计**：workflow 脚本运行在受限 Node 沙箱，文件工具限定在记忆/transcript 目录内，提示词防注入，凭据全程脱敏。
+- **安全设计**：workflow 脚本运行在受限 Node 沙箱，文件工具限定在记忆/transcript 目录内，提示词防注入，凭据全程脱敏；
+  导出与发送 LLM 前的 transcript 文本默认做高置信 secret 脱敏（`[REDACTED]`，`DREAMING_EXPORT_SECRET_REDACTION` 可关）。
 - **本机运行**：只需 Python ≥3.11 与 Node.js ≥22，不需要 Docker。
 
 ## 功能一览
@@ -180,8 +181,10 @@ python3 run_dream.py nightly --from claude-code --source ~/.claude/projects
   导出目录前 exit 4 停止），导出后再按实际纯文本 transcript 复算一次；可用
   `estimate --from claude-code --source ...` 离线预览同一口径（不创建任何文件），详见
   [docs/deployment.md](docs/deployment.md)。
-- **隐私提醒**：`--source ~/.claude/projects` 会递归读取所有会话日志（含 bot/其他 agent），transcript 原文会发送给你
-  配置的 API 端点；日志、`records/` 与导出副本可能含摘录且不会自动清理。部署前请审阅来源范围并定期清理。
+- **隐私提醒**：`--source ~/.claude/projects` 会递归读取所有会话日志（含 bot/其他 agent），transcript 文本会发送给你
+  配置的 API 端点；默认启用高置信 secret 脱敏（`export_secret_redaction=enabled`，命中值替换为 `[REDACTED]`，
+  见 [docs/deployment.md](docs/deployment.md) §7），但只覆盖高置信模式、不能保证清除所有 secret；日志、`records/` 与
+  导出副本可能含摘录且不会自动清理。部署前请审阅/缩小来源范围、不在会话中打印 secret，并定期清理。
 
 首次使用前请先 dry-run 或手动跑一晚并审阅记忆。详细行为与风险提示见 [docs/implementation.md](docs/implementation.md)。
 
@@ -212,7 +215,10 @@ python3 run_dream.py export --from claude-code --source path/to/session.jsonl --
 ```
 
 把 agent session 日志（当前支持 `claude-code`，架构可扩展到其他来源）导出为规范纯文本 transcript，可直接作为
-`--transcripts` 输入。格式规则见 [docs/transcript_format.md](docs/transcript_format.md)，新增来源指南见
+`--transcripts` 输入。默认（`DREAMING_EXPORT_SECRET_REDACTION=enabled`）在写入前对渲染文本做高置信 secret 脱敏
+（命中的 secret 值替换为 `[REDACTED]`，源 `.jsonl` 不改；`export_manifest.json` 记录每文件 `redactions` 与
+`redacted_total`）；`disabled` 恢复旧行为（风险自担）。只匹配高置信模式，仍需缩小 `--source` / 不在会话打印 secret。
+格式规则见 [docs/transcript_format.md](docs/transcript_format.md)，新增来源指南见
 [docs/exporters.md](docs/exporters.md)。
 
 ### 记忆版本（`versions`）
@@ -254,9 +260,12 @@ state `last_run`/24 小时窗口），详见 [docs/deployment.md](docs/deploymen
   完整清单见 [docs/implementation.md](docs/implementation.md)。
 - **安全边界**：workflow 脚本在受限 Node 沙箱执行；文件工具只能写记忆目录、读记忆与 transcript 目录；
   transcript 与记忆一律视为不可信数据；API key 只保存在内存中并在输出/报告中脱敏；transcript 内容只发送给你配置的
-  API 端点（`nightly --from claude-code` 默认会读取源目录下所有会话日志，包括 bot/其他 agent，部署前请审阅范围）；
-  `.env` 被 git 忽略；日志/`records/` 可能含摘录且不自动清理。详见 [docs/implementation.md](docs/implementation.md)
-  与 [docs/deployment.md](docs/deployment.md)。
+  API 端点（`nightly --from claude-code` 默认会读取源目录下所有会话日志，包括 bot/其他 agent，部署前请审阅范围）。
+  导出与发送 LLM 前默认对 transcript 文本做高置信 secret 脱敏（`export_secret_redaction=enabled`：`sk-...`/`sk-ant-...`、
+  GitHub/Slack/AWS 令牌、PEM 私钥块、`Authorization: Bearer`、秘密命名赋值/JSON → `[REDACTED]`；只记计数不打印值；
+  源文件不改；`DREAMING_EXPORT_SECRET_REDACTION=disabled` 可关闭）。**限制**：只覆盖高置信模式，仍需缩小来源范围、
+  不在会话中打印 secret。`.env` 被 git 忽略；日志/`records/`（含输入副本）可能含摘录且不自动清理。详见
+  [docs/implementation.md](docs/implementation.md) 与 [docs/deployment.md](docs/deployment.md)。
 
 ## 已知限制
 
@@ -268,6 +277,8 @@ state `last_run`/24 小时窗口），详见 [docs/deployment.md](docs/deploymen
   （新会话、费用计入报告与预算）；仍失败则 exit 1 并自动回滚 `memory_store/`。exit 4 预算超限不回滚。截断 JSON
   不会被补全；解析容错不覆盖任意畸形输出。
 - 更多限制（turn 上限、请求超时、redact 精确匹配边界、日志可能含摘录等）见 [docs/implementation.md](docs/implementation.md)。
+- secret 脱敏（`export_secret_redaction`，默认启用）只匹配高置信模式（常见 API key/令牌前缀、PEM 私钥、Bearer 头、
+  秘密命名赋值/JSON），无法保证覆盖所有 secret 形态；`disabled` 会完全恢复旧行为（secrets 原样导出/外发）。
 
 ## 文档
 

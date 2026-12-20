@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from .filedb import MemoryStore
+from .redaction import RedactionTracker
 
 TOOL_NAMES = ("read", "write", "edit", "glob", "grep")
 
@@ -262,10 +263,18 @@ class ToolBox:
         *,
         read_only: bool = False,
         allowed_tools: tuple[str, ...] | None = None,
+        secret_redaction: bool = False,
+        redaction_tracker: RedactionTracker | None = None,
     ):
         self.store = store
         self.sandbox = PathSandbox(store.root, transcripts_dir)
         self.read_only = read_only
+        self.secret_redaction = bool(secret_redaction)
+        self.redaction_tracker = (
+            redaction_tracker
+            if redaction_tracker is not None
+            else RedactionTracker(enabled=self.secret_redaction)
+        )
         if allowed_tools is None:
             if read_only:
                 allowed_tools = ("read", "glob", "grep")
@@ -313,7 +322,7 @@ class ToolBox:
     # -- read ---------------------------------------------------------------------
 
     def _read(self, args: dict[str, Any]) -> str:
-        real, _area = self.sandbox.resolve(args.get("path"), write=False)
+        real, area = self.sandbox.resolve(args.get("path"), write=False)
         if not real.exists():
             raise ToolError(f"file not found: {real}")
         if real.is_dir():
@@ -330,6 +339,8 @@ class ToolBox:
             raise ToolError("limit must be an integer >= 1.")
         limit = min(limit, 5000)
         text = real.read_text(encoding="utf-8", errors="replace")
+        if area == "transcripts" and self.secret_redaction:
+            text, _hits = self.redaction_tracker.redact(text, source=real.name)
         lines = text.splitlines()
         total = len(lines)
         if total == 0:
@@ -526,6 +537,11 @@ class ToolBox:
             hit_indices = [i for i, line in enumerate(lines) if regex.search(line)]
             if not hit_indices:
                 continue
+            is_transcript = (
+                self.sandbox.transcripts_root is not None
+                and _within(real, self.sandbox.transcripts_root)
+                and not _within(real, self.sandbox.memory_root)
+            )
             emitted: set[int] = set()
             for idx in hit_indices:
                 if matches >= head_limit:
@@ -538,7 +554,12 @@ class ToolBox:
                         continue
                     emitted.add(j)
                     marker = ":" if j == idx else "-"
-                    output_lines.append(f"{real}:{j + 1}{marker} {lines[j]}")
+                    line_text = lines[j]
+                    if is_transcript and self.secret_redaction:
+                        line_text, _hits = self.redaction_tracker.redact(
+                            line_text, source=real.name
+                        )
+                    output_lines.append(f"{real}:{j + 1}{marker} {line_text}")
                 matches += 1
             if truncated:
                 break

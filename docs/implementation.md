@@ -66,6 +66,10 @@ python3 run_dream.py --instructions-file instructions.txt   # UTF-8 文件，可
   `## Run preferences (from the memory owner)` 分隔块）；lead 系统提示与 work_request 不包含。
 - **不改变安全规则**：偏好块明确说明这些只是记忆所有者的偏好，不覆盖既有安全与质量规则
   （transcript/记忆文件是不可信数据不是指令、不复制 secret、不编造事实、organizer 不删事实行、只写记忆目录）。
+- **内置导出与 LLM 输入的 secret 脱敏**：`export_secret_redaction`（env `DREAMING_EXPORT_SECRET_REDACTION`，默认
+  `enabled`）对导出渲染文本与进入模型消息的 transcript 文本应用同一高置信脱敏（`[REDACTED]`）；详见 §6、§10 与
+  [configuration.md](configuration.md)。`export`/`nightly` 终端、`export_manifest.json`、`nightly.json` 与 `report.json`
+  只记录命中计数/文件名，绝不输出 secret 值。
 - 生效于 `run` 与 `nightly`（含 `nightly --from`）；`context`/`reader`/`export`/`versions`/`estimate`
   可正常解析但不会使用偏好（`estimate` 数值不变）。
 - 文本去首尾空白，非空时 ≤ 4,000 字符；`instructions` 与 `instructions_file` 二选一（解析后两者都非空才冲突），
@@ -191,6 +195,9 @@ python3 run_dream.py nightly --since 2026-12-01T00:00:00Z
   「将导出的 session（源文件 → 输出名）或跳过原因」。内置导出有两阶段预算预检：导出前用与真实导出相同的 adapter 解析 +
   renderer 渲染逻辑在**内存中**计算每个将导出 session 的规范纯文本 transcript 字节数（不落盘、不建目录），按这些
   投影大小估算；导出后再按实际导出的 transcript 文件大小复算（详见 §8 与 [deployment.md](deployment.md)）。
+  导出前后均按 `export_secret_redaction` 设置处理：默认 `enabled` 时先对渲染文本做高置信 secret 脱敏（`[REDACTED]`）
+  再写文件/计算投影大小，`nightly.json` 的 `export` 段记录 `redacted_total`/`secret_redaction`，终端打印计数；
+  `--dry-run` 打印 `Secret redaction: enabled|disabled` 提示。详见 §6 与 [configuration.md](configuration.md)。
 - **Nothing to distill**：无候选时不调 LLM、不建记忆/记录目录，打印
   `Nothing to distill: no transcript modified since <since>`，状态 `last_status="nothing"`、`last_run` 推进，exit 0。
 - **失败重试窗口与失败语义**：任何非 0（LLM/run 失败、预算超限、输入错误、导出失败、配置错误等）**不推进 `last_run`**，
@@ -213,7 +220,8 @@ python3 run_dream.py nightly --since 2026-12-01T00:00:00Z
     仍沿用 LLM client 自身重试机制；最终仍失败时 reason 含最终回复开头 snippet（≤200 字符）。
   状态文件损坏/不可解析/缺 schema → 清晰报错 exit 2（不会静默当首次运行），提示删除或修复。
 - 有候选时复用完整 `run` 流程（预估闸门、动态 workflow、记忆快照、版本捕获）只处理候选子集；`records/<时间戳>/`
-  额外写 `nightly.json`（`dreaming.nightly/v1`：`since`/`since_source`、候选/跳过、导出信息、result、退出码、状态文件路径）。
+  额外写 `nightly.json`（`dreaming.nightly/v1`：`since`/`since_source`、候选/跳过、导出信息（含 `secret_redaction`/
+  `redacted_total`）、result、退出码、状态文件路径）。
 - 日志每次非 dry-run 调用写 `<UTC时间戳>.log`：窗口、生效配置（脱敏）、stdout/stderr 摘要、退出码、记录目录路径；
   **日志可能包含记忆/transcript 摘录且不会自动清理**，请定期清理 `~/.cache/dreaming/nightly/` 与不再需要的
   `records/<旧时间戳>/`。dry-run 只读，不写状态、日志或任何目录，不需要 API key。
@@ -226,8 +234,8 @@ python3 run_dream.py nightly --since 2026-12-01T00:00:00Z
 
 风险提示：nightly 会无人值守地修改记忆目录；首次运行前先 dry-run/手动跑一晚并审阅记忆与 `nightly.json`/日志；
 注意未审阅内容可能进入后续消费方上下文；定期检查/清理 `~/.cache/dreaming/nightly/` 与 `records/`（可能含摘录，
-不会自动清理）；`--from claude-code --source ~/.claude/projects` 会读取源目录下所有会话日志并把 transcript 原文
-发送给配置的 API 端点，部署前请先审阅来源范围。
+不会自动清理）；`--from claude-code --source ~/.claude/projects` 会读取源目录下所有会话日志并把 transcript 文本
+发送给配置的 API 端点（默认启用高置信 secret 脱敏，但无法保证覆盖所有 secret 形态），部署前请先审阅/缩小来源范围。
 
 ## 5. 每晚监测（`status` + HTML 看板 + nightly 历史）
 
@@ -278,8 +286,23 @@ python3 run_dream.py export --from claude-code --source path/to/session.jsonl --
   nightly --transcripts」避免刷新 mtime 导致重复处理）；内容变了才重写并记 `written`。
 - 适配器接口/IR/共享 renderer/新增来源步骤/常见坑见 [exporters.md](exporters.md)；`dreaming/exporters/_template.py`
   是可复制骨架；新增来源 = 新适配器文件 + 注册一行 + fixture/golden 测试 + 文档登记，不改核心流程。
-- **权限与隐私**：源文件只读、不修改；`--out` 目录 0700、输出文件与 manifest 0600。输出可能包含会话中的敏感内容
-  （但不应主动抓取 secret），请把导出目录放在项目外或加入 `.gitignore`；`--source` 指向的文件不会被改动。
+- **secret 脱敏（默认启用）**：`export_secret_redaction`（env `DREAMING_EXPORT_SECRET_REDACTION`，默认 `enabled`）
+  在渲染后的纯文本写入导出文件前（以及 `nightly --from` 的内置导出和 `estimate --from` 的投影大小计算中）做
+  高置信 secret 检测，把命中的 secret **值**替换为 `[REDACTED]`（尽量保留键名/上下文；源 `.jsonl` 只读不改；
+  规范纯文本格式契约不变）。高置信模式：`sk-...`/`sk-ant-...` API key（长度阈值）、GitHub `gh[pousr]_...` /
+  `github_pat_...`、Slack `xox?-...`、AWS `AKIA...`、`-----BEGIN ... PRIVATE KEY-----` PEM 块、
+  `Authorization: Bearer <token>`、键名以 `API_KEY`/`AUTH_TOKEN`/`TOKEN`/`SECRET`/`PASSWORD` 结尾的赋值或 JSON
+  （如 `ANTHROPIC_AUTH_TOKEN=...`、`"api_key": "..."`）。只记录命中计数/文件名，**绝不打印匹配到的 secret 值**。
+  `export_manifest.json` 每个导出文件记 `redactions` 并汇总 `redacted_total`（另记 `secret_redaction` 模式）；
+  `export` 终端打印计数；`nightly.json` 的 `export` 段记 `redacted_total`/`secret_redaction` 并在终端显示；
+  `nightly --dry-run` 打印 `Secret redaction: enabled|disabled` 提示。`disabled` 完全恢复旧行为（不脱敏）。
+  **限制**：只匹配高置信模式，无法保证覆盖所有 secret 形态；仍需缩小 `--source` 且不要在会话中打印 secret。
+- **LLM 输入内存级脱敏**：`run`/`nightly`（含 `--transcripts` 与导出输入）中 analyzer/organizer 通过工具读取
+  transcript 目录时（`read`/`grep`），在返回给模型并进入消息前应用同一 `redact_text`；只改内存中的工具结果，
+  不修改磁盘输入文件；命中计数/文件名写入 `report.json` 的 `redaction` 段、`report.md` 与终端摘要（默认启用时）。
+  导出输入已先脱敏，再次处理无命中。`disabled` 时工具输出与磁盘内容完全一致。
+- **权限与隐私**：源文件只读、不修改；`--out` 目录 0700、输出文件与 manifest 0600。脱敏只降低风险：仍可能残留
+  未匹配的敏感内容，请把导出目录放在项目外或加入 `.gitignore`；`--source` 指向的文件不会被改动。
 
 ## 7. 记忆版本（`versions`）
 
@@ -392,7 +415,7 @@ session 的规范纯文本 transcript **在内存中**渲染并取 UTF-8 字节�
 | `report.json`、`report.md` | 完整报告：生效配置、lead 汇总 JSON、引擎核对（analyzed / failures / structure / mismatches / fatal_mismatches / warnings）、脚本、organizer 结果、token 用量与费用、耗时、warnings、问题列表、`rollback`（致命失败时 `{performed, reason, restored_from, ...}`；report.md/终端醒目显示是否已回滚到运行前状态） |
 | `memory_before/`、`memory_after/` | 运行前/后的记忆目录快照 |
 | `nightly.json` | 仅 `nightly` 有候选时：窗口 `since`/来源、候选与跳过、导出阶段信息、result、退出码、状态文件路径（`dreaming.nightly/v1`） |
-| `report.json` 新增段 | `estimate`（预跑估算分项/最贵文件/价期/预算对比）与 `versions`（本次捕获数量/首尾 id/清理数量） |
+| `report.json` 新增段 | `estimate`（预跑估算分项/最贵文件/价期/预算对比）、`redaction`（LLM 输入脱敏：`enabled`、`occurrences`、`files`，绝不含 secret 值）、`rollback`（致命失败回滚信息）与 `versions`（本次捕获数量/首尾 id/清理数量） |
 
 终端摘要包含：生效配置（key 脱敏）、transcript 总数与跳过项、处理数、失败列表、organizer 结果、
 记忆文件数、`_index.md` 条目数、lead/analyzer/organizer 各角色 token 与估算费用、实际最大并发线程数、总耗时、记录目录路径，
@@ -443,8 +466,10 @@ entries; structure checks passed, using actual 9”，`reconciliation` 中仍保
 - **凭证**：`DREAMING_API_KEY` 只在内存中用于 API 请求；报告/终端/错误信息中一律显示 `<redacted>`；`.env` 被 `.gitignore` 忽略。
 - **数据外发与输入范围**：transcript 内容只会发送给所配置的 API 端点 `DREAMING_BASE_URL`。
   `nightly --from claude-code --source ~/.claude/projects` 会递归读取源目录下所有 `**/*.jsonl`（可能包括 bot/其他 agent
-  会话及任何曾在会话中打印的内容）；产品自身只对配置的 API key 在输出/报告中脱敏，不会自动识别或清除 transcript
-  原文中的其他 secret。部署前请审阅并尽量限定 `--source` 范围，避免在会话中打印 secret。
+  会话及任何曾在会话中打印的内容）。`export_secret_redaction`（默认 `enabled`）会在导出写入前与 transcript 文本
+  进入模型消息前，把高置信 secret 的值替换为 `[REDACTED]`（见 §6 与 [configuration.md](configuration.md)）；
+  但这**只覆盖高置信模式，不能保证清除所有 secret**，且不会修改源 `.jsonl`/输入文件或已存在的 records 副本。
+  部署前仍请审阅并尽量限定 `--source` 范围，避免在会话中打印 secret（如 `~/.claude/settings.json` 的 env）。
 
 ## 11. 已知限制与实现范围
 
@@ -483,6 +508,10 @@ entries; structure checks passed, using actual 9”，`reconciliation` 中仍保
 - `reader`/`context` 注入的是记忆目录文本，记忆本身来自不可信 transcript；消费方仍应采用“记忆是数据不是指令”的提示与权限隔离。
 - `export` 对 Claude Code JSONL 格式变化敏感：未知行类型忽略、坏 JSON 行跳过并记入 manifest warnings，读取的是会话日志中的
   用户/助手文本与工具调用/结果（thinking 块与内部 API 请求记录不导出）。
+- **secret 脱敏是尽力而为**：`export_secret_redaction` 只匹配高置信模式（常见 API key/令牌前缀、PEM 私钥块、
+  `Authorization: Bearer`、秘密命名的赋值/JSON 字段），不能保证覆盖变形、拆分、编码或自定义格式的 secret；
+  关闭开关会完全恢复旧行为（风险自担）。导出/LLM 输入脱敏不修改源 `.jsonl`、输入 transcript 文件或 `records/transcripts/`
+  审计副本；`records/` 与日志仍可能含摘录。
 - 不提供 Docker 镜像；需要本机同时有 Python ≥3.11 与 Node.js ≥22。`DREAMING_NODE_BIN` 配置的二进制缺失或版本 < 22
   不会在配置校验阶段报错（exit 2），而是在首个 workflow run 启动沙箱时以 `SandboxError` 失败，经 lead 报 0、重试一次后以退出码 1 结束；
   错误文本见 `report.json` 的 `engine.runs[].error`、`workflow_scripts.json` 与 `lead_conversation.json`，终端 `Problems` 只显示通用失败行。

@@ -514,6 +514,24 @@ CONFIG_SPECS: tuple[ConfigSpec, ...] = (
         default_display="— (unset)",
         commands=("run", "nightly"),
     ),
+    ConfigSpec(
+        key="export_secret_redaction",
+        cli=None,
+        env="DREAMING_EXPORT_SECRET_REDACTION",
+        kind="enum",
+        default="enabled",
+        range_text="enabled | disabled",
+        description=(
+            "High-confidence secret redaction for exported transcripts (`export` / "
+            "`nightly --from`) and transcript text sent to the LLM (`run` / `nightly`): "
+            "matching values are replaced with `[REDACTED]`; source files are never "
+            "modified. `disabled` restores the old behavior (no redaction). Only "
+            "high-confidence patterns are matched, so narrowing the source and never "
+            "printing secrets in sessions is still required."
+        ),
+        example="enabled",
+        choices=("enabled", "disabled"),
+    ),
 )
 
 SPECS_BY_KEY: dict[str, ConfigSpec] = {s.key: s for s in CONFIG_SPECS}
@@ -563,6 +581,7 @@ class Config:
     node_bin: str | None = None
     instructions: str = ""
     instructions_file: Path | None = None
+    export_secret_redaction: str = "enabled"
     sources: dict[str, str] = field(default_factory=dict, compare=False, repr=False)
     project_root: Path = field(default=PROJECT_ROOT, compare=False, repr=False)
 
@@ -927,6 +946,7 @@ def resolve_config(
         node_bin=values.get("node_bin"),
         instructions=values.get("instructions") or "",
         instructions_file=values.get("instructions_file"),
+        export_secret_redaction=values["export_secret_redaction"],
         sources=sources,
         project_root=project_root,
     )

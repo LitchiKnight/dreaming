@@ -222,6 +222,15 @@ def print_summary(report: dict[str, Any], out: TextIO | None = None) -> None:
             f"last_id={versions.get('last_id') or '-'}",
             file=out,
         )
+    redaction = report.get("redaction")
+    if isinstance(redaction, dict):
+        print(
+            f"Secret redaction (LLM input): "
+            f"{'enabled' if redaction.get('enabled') else 'disabled'}; "
+            f"{redaction.get('occurrences', 0)} occurrence(s) replaced with [REDACTED] "
+            f"in {len(redaction.get('files', []) or [])} transcript file(s)",
+            file=out,
+        )
     print(f"Total duration: {format_seconds(report.get('duration_s', 0.0))}", file=out)
     problems = report.get("problems", [])
     if problems:
@@ -496,6 +505,17 @@ def render_markdown(report: dict[str, Any]) -> str:
             f"- First / last version id: {versions.get('first_id') or '—'} / {versions.get('last_id') or '—'}\n"
             f"- Pruned versions (retention): {versions.get('pruned_versions', 0)}\n"
             f"- Pruned orphan blobs: {versions.get('pruned_blobs', 0)}"
+        )
+
+    redaction = report.get("redaction")
+    if isinstance(redaction, dict):
+        files = redaction.get("files", []) or []
+        sections.append(
+            "## Secret redaction\n\n"
+            f"- Mode: **{'enabled' if redaction.get('enabled') else 'disabled'}**\n"
+            f"- In-memory LLM input: {redaction.get('occurrences', 0)} occurrence(s) "
+            f"replaced with `[REDACTED]` in {len(files)} transcript file(s)"
+            + (f" ({', '.join(str(f) for f in files)})" if files else "")
         )
 
     problems = report.get("problems", [])

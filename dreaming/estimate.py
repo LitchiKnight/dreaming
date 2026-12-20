@@ -308,6 +308,7 @@ def run_estimate(
                 since=since,
                 settle_seconds=settle,
                 now=now,
+                secret_redaction=(config.export_secret_redaction == "enabled"),
             )
         except UnknownSourceError as exc:
             print(f"Error: {exc.args[0] if exc.args else exc}", file=err)

@@ -14,6 +14,7 @@ from ..fsutil import (
     iso_utc,
     parse_iso_utc,
 )
+from ..redaction import redact_text
 from . import get_adapter
 from .base import Candidate, SourceError, UnknownSourceError
 from .render import render_session, safe_output_filename
@@ -84,13 +85,15 @@ def project_export_sessions(
     since: datetime | None = None,
     settle_seconds: int = 0,
     now: datetime | None = None,
+    secret_redaction: bool = True,
 ) -> list[dict[str, Any]]:
     """Render the sessions an export would write entirely in memory (no files).
 
-    Uses the same adapter ``discover``/``parse`` and ``render_session`` logic as
-    :func:`export_sessions`, so the returned ``size`` (UTF-8 bytes of the rendered
-    canonical transcript) is exactly what the export would write for each session.
-    Returns a list of ``{"source_path", "output_name", "session_id", "size", "events"}``
+    Uses the same adapter ``discover``/``parse``, ``render_session`` and (when
+    ``secret_redaction`` is enabled) secret-redaction logic as :func:`export_sessions`,
+    so the returned ``size`` (UTF-8 bytes of the rendered canonical transcript) is
+    exactly what the export would write for each session. Returns a list of
+    ``{"source_path", "output_name", "session_id", "size", "events", "redactions"}``
     dicts for exportable sessions (parse skips and skip reasons are omitted, matching
     what ``export_sessions`` would actually write).
     """
@@ -111,6 +114,9 @@ def project_export_sessions(
         session = result.session
         output_name = safe_output_filename(session.session_id, taken)
         rendered = render_session(session)
+        redactions = 0
+        if secret_redaction:
+            rendered, redactions = redact_text(rendered)
         projected.append(
             {
                 "source_path": str(Path(candidate.source_path).resolve()),
@@ -118,6 +124,7 @@ def project_export_sessions(
                 "session_id": session.session_id,
                 "size": len(rendered.encode("utf-8")),
                 "events": sum(len(t.events) for t in session.threads),
+                "redactions": redactions,
             }
         )
     return projected
@@ -131,6 +138,7 @@ def export_sessions(
     since: datetime | None = None,
     settle_seconds: int = 0,
     now: datetime | None = None,
+    secret_redaction: bool = True,
 ) -> dict[str, Any]:
     """Export sessions into ``out_dir`` and write ``export_manifest.json``.
 
@@ -165,6 +173,9 @@ def export_sessions(
         session = result.session
         output_name = safe_output_filename(session.session_id, taken)
         rendered = render_session(session)
+        redactions = 0
+        if secret_redaction:
+            rendered, redactions = redact_text(rendered)
         target = out / output_name
         if target.exists():
             try:
@@ -193,6 +204,7 @@ def export_sessions(
                 "created": session.created_at,
                 "last_activity": last_activity,
                 "status": status,
+                "redactions": redactions,
             }
         )
 
@@ -208,6 +220,8 @@ def export_sessions(
         "source_path": str(source_arg.resolve()),
         "since": iso_utc(since) if since is not None else None,
         "settle_seconds": int(settle_seconds),
+        "secret_redaction": "enabled" if secret_redaction else "disabled",
+        "redacted_total": sum(int(item.get("redactions", 0)) for item in exported),
         "exported": exported,
         "skipped": skipped,
         "warnings": warnings,
@@ -224,6 +238,7 @@ def run_export(
     out_dir: str,
     since_text: str | None = None,
     settle_seconds: int = 0,
+    secret_redaction: bool = True,
     out: TextIO | None = None,
     err: TextIO | None = None,
     now_fn=None,
@@ -262,6 +277,7 @@ def run_export(
             since=since,
             settle_seconds=settle_seconds,
             now=now,
+            secret_redaction=secret_redaction,
         )
     except UnknownSourceError as exc:
         print(f"Error: {exc.args[0] if exc.args else exc}", file=err)
@@ -288,17 +304,24 @@ def run_export(
     for warning in warnings:
         print(f"warning   {warning}", file=out)
     totals = manifest["totals"]
+    redacted_total = int(manifest.get("redacted_total", 0) or 0)
     if exported:
         print(
             f"Exported {len(exported)} session(s) to {out_path}: "
             f"written={totals['written']} unchanged={totals['unchanged']} "
-            f"skipped={totals['skipped']} warnings={totals['warnings']}. ",
+            f"skipped={totals['skipped']} warnings={totals['warnings']} "
+            f"redacted={redacted_total}.",
             file=out,
         )
     else:
         print(
             f"No sessions exported to {out_path} (skipped={totals['skipped']} "
-            f"warnings={totals['warnings']}).",
+            f"warnings={totals['warnings']} redacted={redacted_total}).",
             file=out,
         )
+    print(
+        f"Secret redaction ({manifest.get('secret_redaction', 'disabled')}): "
+        f"{redacted_total} occurrence(s) replaced with [REDACTED].",
+        file=out,
+    )
     return EXIT_OK

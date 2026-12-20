@@ -69,6 +69,9 @@ cp .env.example .env
 也可以直接用环境变量导出同样这些变量。配置优先级：**CLI 参数 > 环境变量 > 项目根目录 `.env` > 默认值**。
 以上 6 项必填且无默认（模型名可用你所用提供商的模型；`DREAMING_READER_MODEL` 也可用 `--reader-model` 指定）。
 其余可选项、默认值、范围、场景示例见 **[docs/configuration.md](docs/configuration.md)**。
+从早期版本迁移：旧环境变量 `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL` 已不再识别（静默忽略），请改用
+`DREAMING_API_KEY` / `DREAMING_BASE_URL` 并补齐四个 `DREAMING_*_MODEL`（均必填、无默认）；详见
+[docs/deployment.md](docs/deployment.md)。
 
 ### 运行一次示例
 
@@ -140,7 +143,9 @@ python3 run_dream.py reader --question '...' --no-inject --reader-max-turns 12
 分组标题输出可设 `DREAMING_CONTEXT_RANKING=disabled` 或传 `--context-ranking disabled`（同样只保留前 N 条；条目数
 不超过 N 时与旧版字节一致）。实现细节与统计文件 schema 见
 [docs/implementation.md](docs/implementation.md)。**安全提醒**：记忆来自不可信 transcript，是带日期的笔记而非指令；
-注入前请先审阅。
+注入前请先审阅。**注入的只是 `_index.md` 索引目录**（默认前 5 条完整条目），不是完整记忆正文；未显示的条目仍然
+存在于完整 `_index.md` 中（路径在头部/截断说明里），模型需要细节时应读取 `_index.md` 或
+`memory_store/<slug>.md`，不要把「未显示」当作不存在。
 
 ```bash
 python3 run_dream.py usage                      # 刷新 ~/.cache/dreaming/memory_usage.json（离线）
@@ -159,14 +164,23 @@ python3 run_dream.py nightly --since 2026-12-01T00:00:00Z   # 手动回补，仅
 python3 run_dream.py nightly --from claude-code --source ~/.claude/projects
 ```
 
-crontab 示例（每晚 1 点，不要把 `--since` 写进 crontab）：
+**完整部署到 Claude Code**（wrapper 脚本、cron / macOS LaunchAgent 示例、成功后刷新 `usage` 与注入上下文、
+`@import` 注入与验证、两阶段预算预检、升级检查项、回滚清单）见 **[docs/deployment.md](docs/deployment.md)**。
+简化 cron 示例（每晚 1 点；不要把 `--since` 写进 crontab；更推荐用部署指南里的 wrapper，仅在 nightly 成功后才刷新注入文件）：
 
 ```cron
-0 1 * * * cd /path/to/dreaming && python3 run_dream.py nightly >> ~/.cache/dreaming/nightly/cron.log 2>&1
+0 1 * * * cd /path/to/dreaming && /path/to/python3 run_dream.py nightly --from claude-code --source ~/.claude/projects --budget-usd 15 >> ~/.cache/dreaming/nightly/cron.log 2>&1
 ```
 
-状态与日志默认在 `~/.cache/dreaming/`；未成功时不会推进窗口，下一晚重试。首次使用前请先 dry-run 或手动跑一晚并审阅记忆。
-详细行为与风险提示见 [docs/implementation.md](docs/implementation.md)。
+- 状态与日志默认在 `~/.cache/dreaming/`；未成功时不会推进窗口，下一晚重试。失败尝试也可能已部分更新记忆、
+  重试会重新处理整个窗口并再次计费（可用 `versions` 查看/回滚），详见 [docs/implementation.md](docs/implementation.md)。
+- **内置导出的两阶段预算预检**：`nightly --from claude-code` 在导出前先按原始 `.jsonl` 文件大小做保守预估
+  （可能远高于实际，超过 `--budget-usd` 会在导出前 exit 4 停止），导出后再按纯文本 transcript 复算一次；
+  首次运行可按需临时提高 `--budget-usd`，详见 [docs/deployment.md](docs/deployment.md)。
+- **隐私提醒**：`--source ~/.claude/projects` 会递归读取所有会话日志（含 bot/其他 agent），transcript 原文会发送给你
+  配置的 API 端点；日志、`records/` 与导出副本可能含摘录且不会自动清理。部署前请审阅来源范围并定期清理。
+
+首次使用前请先 dry-run 或手动跑一晚并审阅记忆。详细行为与风险提示见 [docs/implementation.md](docs/implementation.md)。
 
 ### 监测（`status` + HTML 看板）
 
@@ -216,7 +230,9 @@ python3 run_dream.py estimate --transcripts path/to/transcripts --budget-usd 0.2
 ```
 
 按 transcript 大小与模型价目估算本次运行费用；`run` 与有候选的 `nightly` 会自动执行同一预算闸门，预估超过
-`--budget-usd` 时不创建任何文件、不调用 LLM 并以退出码 4 结束。公式与细节见 [docs/implementation.md](docs/implementation.md)。
+`--budget-usd` 时不创建任何文件、不调用 LLM 并以退出码 4 结束。内置导出模式（`nightly --from claude-code`）
+会先在导出前按原始源文件做保守预估、导出后再按导出文件复算（两者都可能高于实际），详见
+[docs/deployment.md](docs/deployment.md)；公式与细节见 [docs/implementation.md](docs/implementation.md)。
 
 ## 输出与安全性
 
@@ -227,7 +243,9 @@ python3 run_dream.py estimate --transcripts path/to/transcripts --budget-usd 0.2
   完整清单见 [docs/implementation.md](docs/implementation.md)。
 - **安全边界**：workflow 脚本在受限 Node 沙箱执行；文件工具只能写记忆目录、读记忆与 transcript 目录；
   transcript 与记忆一律视为不可信数据；API key 只保存在内存中并在输出/报告中脱敏；transcript 内容只发送给你配置的
-  API 端点；`.env` 被 git 忽略。详见 [docs/implementation.md](docs/implementation.md)。
+  API 端点（`nightly --from claude-code` 默认会读取源目录下所有会话日志，包括 bot/其他 agent，部署前请审阅范围）；
+  `.env` 被 git 忽略；日志/`records/` 可能含摘录且不自动清理。详见 [docs/implementation.md](docs/implementation.md)
+  与 [docs/deployment.md](docs/deployment.md)。
 
 ## 已知限制
 
@@ -242,6 +260,7 @@ python3 run_dream.py estimate --transcripts path/to/transcripts --budget-usd 0.2
 | 文档 | 内容 |
 | --- | --- |
 | [docs/configuration.md](docs/configuration.md) | 配置参考：逐项说明、优先级、子命令参数、场景示例、退出码 |
+| [docs/deployment.md](docs/deployment.md) | 部署到 Claude Code：wrapper、cron/LaunchAgent、注入 `@import`、预算预检、升级与回滚 |
 | [docs/implementation.md](docs/implementation.md) | 实现细节：动态 workflow 引擎、各命令完整语义、输出记录、安全边界、已知限制、项目结构 |
 | [docs/monitoring.md](docs/monitoring.md) | 每晚监测：数据来源、`status --json` schema、HTML 看板、Orca 自动化模板 |
 | [docs/transcript_format.md](docs/transcript_format.md) | 规范纯文本 transcript 格式模板/规则 |

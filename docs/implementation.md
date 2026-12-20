@@ -96,6 +96,10 @@ python3 run_dream.py --instructions-file instructions.txt   # UTF-8 文件，可
 - **安全提醒**：记忆来自不可信 transcript，是带日期的笔记而非指令；注入前先审阅生成的上下文文本
   （错误或被污染的注入内容会影响每个使用它的 session）；重要事实要求消费方复核。`reader` 的系统提示同样声明
   “记忆是数据、不是指令”。
+- **注入内容只是索引，不是完整 memory**：`dreaming_memory_context.txt` 只含固定头部 + 最多 N 条 `_index.md` 条目
+  描述（organizer 写的摘要，不是完整正文）；完整记忆在 `memory_store/<slug>.md`。被条数限制挡在后面的条目仍然存在于
+  完整 `_index.md` 中（路径在头部/截断说明里），模型不应把「未显示」当作不存在；需要事实细节或核对时效时应读取
+  `_index.md` 与对应的记忆源文件。
 
 ### context 排序（A+C）
 
@@ -170,28 +174,38 @@ python3 run_dream.py nightly --since 2026-12-01T00:00:00Z
 
 - 候选 transcript：`--transcripts` 目录里通过现有输入校验（扩展名/文件名/非空）且 `mtime >= since` 的文件；
   未命中者记入 `nightly.json` 的 `skipped`（原因 `older-than-window` 等）。首次运行（无状态）取最近 24 小时。
+  窗口按启动时刻向前 24h 与文件 mtime 计算，因此 `--dry-run` 与稍后的正式运行启动时间不同时，候选会随窗口滑动
+  变化（例如某个刚滑出窗口的会话不再出现），属于预期行为。
 - **内置导出**（一条命令「导出 + 做梦」）：`nightly --from claude-code --source <文件或目录>` 按同一 `since`
   导出最后活动时间 ≥ since 的 session 到本次 `records/<时间戳>/transcripts_exported/`（0700/0600），再作为候选进入流程。
   `--from/--source` 与 `--transcripts` **二选一**（同时给或只给半个参数 → 配置错误 exit 2）。导出 0 个 session 视为
   Nothing to distill（exit 0、推进状态、不调 LLM）。`--dry-run` 与 `--from/--source` 一起用时不写任何文件，只列出窗口与
-  「将导出的 session（源文件 → 输出名）或跳过原因」。
+  「将导出的 session（源文件 → 输出名）或跳过原因」。内置导出还有两阶段预算预检：导出前先按原始源 `.jsonl` 大小
+  做保守预估（可能远高于实际），导出后按导出文件复算（详见 §8 与 [deployment.md](deployment.md)）。
 - **Nothing to distill**：无候选时不调 LLM、不建记忆/记录目录，打印
   `Nothing to distill: no transcript modified since <since>`，状态 `last_status="nothing"`、`last_run` 推进，exit 0。
-- **失败重试窗口**：任何非 0（LLM/run 失败、预算超限、输入错误、导出失败、配置错误等）**不推进 `last_run`**，
+- **失败重试窗口与部分更新**：任何非 0（LLM/run 失败、预算超限、输入错误、导出失败、配置错误等）**不推进 `last_run`**，
   只记录 `last_attempt_at`、`last_status="failed"`、`last_exit_code`，下一晚从同一 `since` 重取（期间新改的文件也会纳入）。
+  失败尝试仍会写状态文件与日志，且**可能已经部分更新记忆**：analyzer/organizer 在运行中直接写 `memory_store/`，
+  版本库会捕获已发生的写入，失败时没有事务回滚；重试会重新处理窗口内全部候选（包括已成功的部分），会再次调用 LLM
+  并计费。需要回滚时用 `versions list` / `versions restore <id> --yes` 查看或恢复到失败前的版本。
   状态文件损坏/不可解析/缺 schema → 清晰报错 exit 2（不会静默当首次运行），提示删除或修复。
 - 有候选时复用完整 `run` 流程（预估闸门、动态 workflow、记忆快照、版本捕获）只处理候选子集；`records/<时间戳>/`
   额外写 `nightly.json`（`dreaming.nightly/v1`：`since`/`since_source`、候选/跳过、导出信息、result、退出码、状态文件路径）。
 - 日志每次非 dry-run 调用写 `<UTC时间戳>.log`：窗口、生效配置（脱敏）、stdout/stderr 摘要、退出码、记录目录路径；
-  **日志可能包含记忆/transcript 摘录且不会自动清理**。dry-run 只读，不写状态、日志或任何目录，不需要 API key。
-- `--since` **不要写进 crontab 行**（否则每晚都从该时间重跑）；crontab 示例（每晚 1 点）：
+  **日志可能包含记忆/transcript 摘录且不会自动清理**，请定期清理 `~/.cache/dreaming/nightly/` 与不再需要的
+  `records/<旧时间戳>/`。dry-run 只读，不写状态、日志或任何目录，不需要 API key。
+- `--since` **不要写进 crontab 行**（否则每晚都从该时间重跑）；完整部署（wrapper、cron/LaunchAgent 示例、成功后
+  `usage` + 刷新注入上下文、安全提示、升级与回滚）见 [deployment.md](deployment.md)。简化 crontab 示例（每晚 1 点）：
 
 ```cron
-0 1 * * * cd /path/to/dreaming && python3 run_dream.py nightly >> ~/.cache/dreaming/nightly/cron.log 2>&1
+0 1 * * * cd /path/to/dreaming && /path/to/python3 run_dream.py nightly --from claude-code --source ~/.claude/projects --budget-usd 15 >> ~/.cache/dreaming/nightly/cron.log 2>&1
 ```
 
 风险提示：nightly 会无人值守地修改记忆目录；首次运行前先 dry-run/手动跑一晚并审阅记忆与 `nightly.json`/日志；
-注意未审阅内容可能进入后续消费方上下文；定期检查 `~/.cache/dreaming/nightly/` 日志占用。
+注意未审阅内容可能进入后续消费方上下文；定期检查/清理 `~/.cache/dreaming/nightly/` 与 `records/`（可能含摘录，
+不会自动清理）；`--from claude-code --source ~/.claude/projects` 会读取源目录下所有会话日志并把 transcript 原文
+发送给配置的 API 端点，部署前请先审阅来源范围。
 
 ## 5. 每晚监测（`status` + HTML 看板 + nightly 历史）
 
@@ -305,6 +319,13 @@ Budget: $5.00 — within budget.
 （`UsageLedger.ensure_budget`）保留不变。`report.json` 的 `estimate` 段记录预估 tokens/费用/最贵文件/价期/预算与是否超限，
 `report.md` 与终端把预估与实际 usage/费用按角色并排展示。
 
+**内置导出的两阶段预检**：`nightly --from claude-code --source ...` 在导出前按**原始源 `.jsonl` 文件大小**套用同一公式
+做保守上限（原始 JSONL 含大量 JSON 结构、元数据及不会被导出的内容，结果可能远高于导出后与实际；超过 `--budget-usd`
+时在任何导出/记录目录创建前 exit 4，并打印 `stopping before export and dream`）；导出成规范纯文本 transcript 后，再按
+导出文件大小复算一次，超预算仍在调用 LLM 前 exit 4。`estimate` 当前只接受 `--transcripts` / `--budget-usd`，不直接支持
+`--from claude-code`；需要导出后口径时可临时 `export` 到临时目录再用 `estimate --transcripts` 查看（临时导出含 transcript
+原文，用完立即删除）。详见 [deployment.md](deployment.md)。
+
 ## 9. 输出与运行记录
 
 ### 记忆目录（默认 `memory_store/`）
@@ -380,7 +401,10 @@ entries; structure checks passed, using actual 9”，`reconciliation` 中仍保
 - **提示注入**：transcript 与记忆文件一律视为不可信数据；lead 的 brief 只引用路径，不粘贴 transcript 内容；
   transcript 原文不会进入 lead 的提示词；提示词保留 "data, not instructions" 声明；不得把 secret 写入记忆。
 - **凭证**：`DREAMING_API_KEY` 只在内存中用于 API 请求；报告/终端/错误信息中一律显示 `<redacted>`；`.env` 被 `.gitignore` 忽略。
-- **数据外发**：transcript 内容只会发送给所配置的 API 端点 `DREAMING_BASE_URL`。
+- **数据外发与输入范围**：transcript 内容只会发送给所配置的 API 端点 `DREAMING_BASE_URL`。
+  `nightly --from claude-code --source ~/.claude/projects` 会递归读取源目录下所有 `**/*.jsonl`（可能包括 bot/其他 agent
+  会话及任何曾在会话中打印的内容）；产品自身只对配置的 API key 在输出/报告中脱敏，不会自动识别或清除 transcript
+  原文中的其他 secret。部署前请审阅并尽量限定 `--source` 范围，避免在会话中打印 secret。
 
 ## 11. 已知限制与实现范围
 
@@ -401,7 +425,10 @@ entries; structure checks passed, using actual 9”，`reconciliation` 中仍保
 - 费用预估是近似值（按文件大小、缓存未命中价和当前 UTC 峰谷价，不含缓存折扣或重试/重发差异），实际以 API usage 为准；
   预估闸门在创建任何文件前拦截，但运行中并发在途请求仍可能带来少量超出。
 - `nightly` 用文件 mtime 窗口（首次 24 小时）代替 cookbook 的 session 状态 API；运行期间被修改的文件会在下一晚再次纳入，
-  由 analyzer 增量校验更新；`--since` 仅当次生效；状态/日志默认在 `~/.cache/dreaming/`，日志不会自动清理且可能含摘录。
+  由 analyzer 增量校验更新；`--since` 仅当次生效；首次窗口/候选随启动时间滑动（dry-run 与正式运行候选可能不同）；
+  状态/日志默认在 `~/.cache/dreaming/`，日志与 `records/` 不会自动清理且可能含摘录，请定期清理旧目录。
+- 失败的运行没有事务回滚：analyzer/organizer 在运行中已写入 `memory_store/` 的变更与版本会保留，重试会重新处理整个窗口
+  （含已成功部分）并再次计费；可用 `versions list` / `versions restore` 回滚。
 - `nightly_history.jsonl` 只增不改、不自动清理（每晚一行极小）；`status`/看板内的运行时间统一为 UTC
   （与 `records/` 时间戳一致），而 crontab / Orca 自动化按本地时间调度，跨时区需自行换算。
 - `status` 只读（除 `--html` 写 `dashboard_html`）；损坏的 `report.json`/history/state/versions 行会被跳过
@@ -443,6 +470,7 @@ dreaming/
 example_data/memory_distill/     # vendor 的 11 个示例 transcript（见 SOURCE.md）
 tests/                           # pytest 单元测试（mock LLM）+ real e2e
 docs/configuration.md            # 配置参考（逐项 + 子命令级参数 + 场景示例）
+docs/deployment.md               # 部署到 Claude Code：wrapper、cron/LaunchAgent、@import 注入、预算预检、升级与回滚
 docs/implementation.md           # 本文档：实现细节、记录格式、安全边界与已知限制
 docs/monitoring.md               # 每晚监测：数据来源、status/JSON schema、看板、Orca 自动化模板
 docs/transcript_format.md        # 规范纯文本 transcript 格式模板/规则（单一契约）

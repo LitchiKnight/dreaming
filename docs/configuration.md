@@ -76,6 +76,10 @@ left at its default. This page is the full reference; a test
   model is missing. Roles can differ freely, e.g. all `deepseek-flash` to lower cost.
   Unknown model names are priced using `deepseek-flash` rates and flagged in the report
   notes.
+- **migrating from older env names**: `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL` are no
+  longer recognized (silently ignored). Use `DREAMING_API_KEY` / `DREAMING_BASE_URL` and
+  set all four `DREAMING_*_MODEL` variables (required, no defaults). See
+  [deployment.md](deployment.md).
 - **thinking**: `enabled` (default) sends `thinking: {"type": "enabled"}` with each
   request and returns the model's `reasoning_content` verbatim in the assistant history
   alongside tool calls. `disabled` sends `thinking: {"type": "disabled"}` and reduces cost.
@@ -219,7 +223,12 @@ left at its default. This page is the full reference; a test
   in [implementation.md](implementation.md)). If the estimate exceeds `--budget-usd`, the command prints the estimate and
   exits **4** without creating anything (for `nightly`, the state file and log are still
   updated to record the failed attempt). `estimate` runs the same calculation with no
-  side effects.
+  side effects. With `nightly --from claude-code --source ...` the gate runs twice: a
+  conservative pre-export estimate on the raw source `.jsonl` file sizes (raw JSONL is not
+  the transcript text and the value may be much higher than actual; exceeding the budget
+  stops before export with exit 4), then a re-estimate on the exported plain-text
+  transcripts before any LLM call. `estimate` currently accepts only `--transcripts`
+  (not `--from`); see [deployment.md](deployment.md) for the two-stage check and workaround.
 
 ## Subcommand-level options
 
@@ -387,9 +396,19 @@ python run_dream.py context --context-ranking disabled
 ```bash
 python run_dream.py nightly --dry-run
 python run_dream.py nightly --since 2026-12-01T00:00:00Z
-python run_dream.py nightly --from claude-code --source ~/.claude/projects
-0 1 * * * cd ~/orca/projects/dreaming && python3 run_dream.py nightly >> ~/.cache/dreaming/nightly/cron.log 2>&1
+python run_dream.py nightly --from claude-code --source ~/.claude/projects --budget-usd 15
 ```
+
+cron example (do not put `--since` in the crontab line; for a full wrapper that refreshes
+`usage` and the injected context only after a successful night, LaunchAgent example,
+two-stage budget notes and rollback, see [deployment.md](deployment.md)):
+
+```cron
+0 1 * * * cd /path/to/dreaming && /usr/bin/env python3 run_dream.py nightly --from claude-code --source ~/.claude/projects --budget-usd 15 >> ~/.cache/dreaming/nightly/cron.log 2>&1
+```
+
+cron/LaunchAgent run in local time while records/status use UTC; 01:00 local is not
+off-peak in every timezone (see [deployment.md](deployment.md)).
 
 ### View nightly status and dashboard (`status`, offline)
 

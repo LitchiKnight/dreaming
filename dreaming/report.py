@@ -91,6 +91,13 @@ def print_summary(report: dict[str, Any], out: TextIO | None = None) -> None:
             f"(restored_from: {rollback.get('restored_from')}; reason: {rollback.get('reason')})",
             file=out,
         )
+    git_info = report.get("git") or {}
+    if git_info.get("head"):
+        dirty = git_info.get("dirty")
+        dirty_text = "unknown" if dirty is None else ("dirty" if dirty else "clean")
+        print(f"Code version (git): {git_info['head']} ({dirty_text})", file=out)
+    else:
+        print("Code version (git): not available (not a git repository or git failed)", file=out)
     config = report.get("config") or {}
     sources = report.get("config_sources") or {}
     if config:
@@ -263,6 +270,13 @@ def render_markdown(report: dict[str, Any]) -> str:
             "- Rollback: **performed** — memory_store restored to pre-run state "
             f"(restored_from: `{rollback.get('restored_from')}`; reason: {rollback.get('reason')})\n"
         )
+    git_info = report.get("git") or {}
+    if git_info.get("head"):
+        dirty = git_info.get("dirty")
+        dirty_text = "unknown" if dirty is None else ("dirty" if dirty else "clean")
+        header += f"- Code version (git): `{git_info['head']}` (working tree: {dirty_text})\n"
+    else:
+        header += "- Code version (git): not available (not a git repository or git failed)\n"
     sections.append(header)
     if rollback:
         rb_lines = [

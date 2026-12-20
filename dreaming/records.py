@@ -5,11 +5,47 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from .filedb import MemoryStore
+
+
+def _git_output(project_root: Path, args: list[str], *, timeout_s: float) -> str | None:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(project_root), *args],
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=False,
+        )
+    except Exception:  # best effort: missing git, timeouts, unexpected OS errors
+        return None
+    if proc.returncode != 0:
+        return None
+    return proc.stdout
+
+
+def capture_git_state(project_root: Path | str, *, timeout_s: float = 3.0) -> dict[str, Any]:
+    """Best-effort capture of the deployment code version: ``{"head", "dirty"}``.
+
+    Returns ``{"head": None, "dirty": None}`` when ``project_root`` is not a git
+    repository, git is unavailable, or either command fails/times out. Never raises and
+    never modifies the repository.
+    """
+    root = Path(project_root)
+    head_raw = _git_output(root, ["rev-parse", "HEAD"], timeout_s=timeout_s)
+    if head_raw is None:
+        return {"head": None, "dirty": None}
+    head = head_raw.strip() or None
+    if head is None:
+        return {"head": None, "dirty": None}
+    status_raw = _git_output(root, ["status", "--porcelain"], timeout_s=timeout_s)
+    dirty = None if status_raw is None else bool(status_raw.strip())
+    return {"head": head, "dirty": dirty}
 
 
 class RunRecords:

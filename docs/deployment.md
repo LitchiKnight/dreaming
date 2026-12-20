@@ -222,6 +222,9 @@ launchctl bootout gui/$(id -u)/com.example.dreaming.nightly
 
 - 定时任务直接运行 `PROJECT` 目录**当时磁盘上的代码**。部署/拉取更新前确认 `git rev-parse HEAD` 是预期 commit 且
   `git status --short` 为空；不要在定时任务可能触发时修改工作树（或使用独立的 clone/worktree 部署）。
+  配套核对：每次 `run`/`nightly` 开始时会在 `records/<ts>/run_config.json` 与 `report.json` 记录
+  `git: {head, dirty}`（`report.md` 与终端摘要显示代码版本；非 git 仓库或 git 失败记为 `null`，不影响运行）。
+  可据此事后发现某次调度是否运行了未提交的工作树；`dirty=true` 时应检查当时工作树状态或改用独立干净 checkout。
 - 升级后按顺序手动验证（不跑真实 nightly 也可以）：
   1. `python3 run_dream.py --help` / 各子命令 `--help`，检查 CLI/配置是否有不兼容变化（例如曾经移除 `--max-chars`）；
   2. 更新 wrapper 中受影响的参数，`zsh -n` 检查语法；

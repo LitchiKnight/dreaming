@@ -403,7 +403,7 @@ session 的规范纯文本 transcript **在内存中**渲染并取 UTF-8 字节�
 
 | 文件/目录 | 内容 |
 | --- | --- |
-| `run_config.json` | 生效配置（API key 脱敏）、配置来源、运行起止时间 |
+| `run_config.json` | 生效配置（API key 脱敏）、配置来源、运行起止时间、`git: {head, dirty}`（运行开始时 best-effort 捕获的 `project_root` HEAD 与工作树是否有改动；非 git 仓库/git 不可用/失败记为 `null`，不影响运行） |
 | `transcripts.json`、`transcripts/` | 输入清单（含跳过文件及原因）与输入文件副本 |
 | `work_request.txt` | 发给 lead 的工作请求原文（含分组句） |
 | `lead_conversation.json` | lead 完整会话（含 reasoning_content、工具调用与结果） |
@@ -417,9 +417,10 @@ session 的规范纯文本 transcript **在内存中**渲染并取 UTF-8 字节�
 | `nightly.json` | 仅 `nightly` 有候选时：窗口 `since`/来源、候选与跳过、导出阶段信息、result、退出码、状态文件路径（`dreaming.nightly/v1`） |
 | `report.json` 新增段 | `estimate`（预跑估算分项/最贵文件/价期/预算对比）、`redaction`（LLM 输入脱敏：`enabled`、`occurrences`、`files`，绝不含 secret 值）、`rollback`（致命失败回滚信息）与 `versions`（本次捕获数量/首尾 id/清理数量） |
 
-终端摘要包含：生效配置（key 脱敏）、transcript 总数与跳过项、处理数、失败列表、organizer 结果、
-记忆文件数、`_index.md` 条目数、lead/analyzer/organizer 各角色 token 与估算费用、实际最大并发线程数、总耗时、记录目录路径，
-以及核对结果、非致命 warnings 与致命 problems。
+终端摘要包含：生效配置（key 脱敏）、代码版本（git HEAD 与 dirty/clean 或 not available）、transcript 总数与跳过项、
+处理数、失败列表、organizer 结果、记忆文件数、`_index.md` 条目数、lead/analyzer/organizer 各角色 token 与估算费用、
+实际最大并发线程数、总耗时、记录目录路径，以及核对结果、非致命 warnings 与致命 problems。`report.json` 顶层同步记录
+`git: {head, dirty}`，`report.md` 头部也显示代码版本。
 
 ### 核对与警告（自报 `index_entries` 差异）
 
@@ -529,6 +530,7 @@ dreaming/
   filedb.py                      # 记忆目录：进程内锁、原子写、快照、占位清理、索引核对
   tools.py                       # read/write/edit/glob/grep + realpath 路径沙箱
   agents.py                      # analyzer/organizer 工具调用循环、JSON Schema 校验、结果解析
+  redaction.py                   # 高置信 secret 检测/脱敏（export 与 LLM 输入共用，只记计数不输出值）
   engine.py                      # 本地 workflow 引擎：并发配额、排队、线程记录、run 超时
   script_sandbox.py              # Node 子进程沙箱管理 + stdio JSON-RPC 桥
   js/engine_bridge.mjs           # 沙箱内 workflow API：step.workflow / step.parallel / step.agent

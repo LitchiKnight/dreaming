@@ -29,7 +29,7 @@ from .lead import ASK_FOR_WORKFLOW, ASK_TO_RUN_AGAIN, LeadSession
 from .llm import BudgetExceededError, LLMClient, LLMError, UsageLedger
 from .pricing import is_peak
 from .promptlib import ANALYZER_NAME, ORGANIZER_NAME, build_work_request
-from .records import RunRecords
+from .records import RunRecords, capture_git_state
 from .redaction import RedactionTracker
 from .report import (
     print_effective_config,
@@ -671,6 +671,7 @@ class Orchestrator:
             self.exit_code = EXIT_BUDGET
             return EXIT_BUDGET
 
+        git_info = capture_git_state(config.project_root)
         records = self._new_records(started)
         self.records = records
         memory_dir = config.memory_dir
@@ -719,6 +720,7 @@ class Orchestrator:
             {
                 "run_id": records.run_id,
                 "started_at": started_iso,
+                "git": git_info,
                 "config": config.record_dict(),
                 "config_sources": dict(config.sources),
             },
@@ -1033,6 +1035,7 @@ class Orchestrator:
             "records_dir": str(records.dir),
             "config": config.display_dict(),
             "config_sources": dict(config.sources),
+            "git": git_info,
             "pricing": {
                 "peak_at_start": is_peak(started),
                 "note": (
@@ -1096,6 +1099,7 @@ class Orchestrator:
                 "run_id": records.run_id,
                 "started_at": started_iso,
                 "ended_at": _iso(ended),
+                "git": git_info,
                 "config": config.record_dict(),
                 "config_sources": dict(config.sources),
             },

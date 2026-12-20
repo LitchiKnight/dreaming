@@ -235,6 +235,7 @@ python3 run_dream.py estimate --transcripts path/to/transcripts --budget-usd 0.2
 
 - Claude Cookbook：[Dreaming with a dynamic workflow](https://platform.claude.com/cookbook/managed-agents-cma-dreaming-with-a-dynamic-workflow)
 - Notebook 源码：[CMA_dreaming_with_a_dynamic_workflow.ipynb](https://github.com/anthropics/claude-cookbooks/blob/main/managed_agents/CMA_dreaming_with_a_dynamic_workflow.ipynb)
+- Anthropic Research：[The components of agent memory](https://www.anthropic.com/research/components-of-agent-memory)
 
 ## 测试
 

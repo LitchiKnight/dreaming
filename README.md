@@ -6,7 +6,7 @@
 本地 workflow 引擎按脚本并发调度 **transcript-analyzer**（每个 transcript 一个线程）和 **memory-organizer**（全部 analyzer 后跑一次），
 把 transcript 蒸馏成 wiki 式长期记忆目录（小而互链的 Markdown 文件 + `_index.md`），并输出完整的运行记录与费用报告。
 
-**所有 LLM 调用都走可配置的 OpenAI 兼容 API**：端点用 `--base-url` / `DEEPSEEK_BASE_URL`（默认 `https://api.deepseek.com`），凭证用环境变量或 `.env` 里的 `DEEPSEEK_API_KEY`，模型按角色用 `DREAMING_LEAD_MODEL` / `DREAMING_ANALYZER_MODEL` / `DREAMING_ORGANIZER_MODEL`（及 `--reader-model`）配置（默认 `deepseek-v4-pro` / `deepseek-flash` / `deepseek-flash`）；也可指向其他 OpenAI 兼容端点（非默认路径、未针对其他提供商测试；费用估算按内置价目表近似）。项目不引入 Anthropic SDK、不请求 Anthropic/Claude 服务。
+**所有 LLM 调用都走可配置的 OpenAI 兼容 API**：端点用 `--base-url` / `DEEPSEEK_BASE_URL`（**必需、无默认**；例如 DeepSeek 为 `https://api.deepseek.com`），凭证用环境变量或 `.env` 里的 `DEEPSEEK_API_KEY`，模型按角色用 `DREAMING_LEAD_MODEL` / `DREAMING_ANALYZER_MODEL` / `DREAMING_ORGANIZER_MODEL`（及 `--reader-model`）配置（默认 `deepseek-v4-pro` / `deepseek-flash` / `deepseek-flash`）；也可指向其他 OpenAI 兼容端点（非默认路径、未针对其他提供商测试；费用估算按内置价目表近似）。项目不引入 Anthropic SDK、不请求 Anthropic/Claude 服务。
 动态编排结构（阶段、分组、并发、每个 agent 的 brief）全部由 lead agent 在运行时生成，不硬编码在 Python 里。
 
 ## 环境要求
@@ -36,14 +36,14 @@ python3 -m pip install -r requirements.txt
 
 ## 配置
 
-1. 复制模板并填入你自己的 API key（环境变量名 `DEEPSEEK_API_KEY`；如需换用其他 OpenAI 兼容端点，同时设置 `DEEPSEEK_BASE_URL` 与模型名。`.env` 已在 `.gitignore` 中，**不要把 key 提交到 git**）：
+1. 复制模板并填入你自己的 API key 与 API 端点（`DEEPSEEK_API_KEY` 与 `DEEPSEEK_BASE_URL`，如 DeepSeek 为 `https://api.deepseek.com`；模型可用 `DREAMING_*_MODEL` 调整。`.env` 已在 `.gitignore` 中，**不要把 key 提交到 git**）：
 
    ```bash
    cp .env.example .env
-   # 编辑 .env: DEEPSEEK_API_KEY=...
+   # 编辑 .env: DEEPSEEK_API_KEY=... 与 DEEPSEEK_BASE_URL=https://api.deepseek.com
    ```
 
-   也可以直接用环境变量：`export DEEPSEEK_API_KEY=...`。
+   也可以直接用环境变量：`export DEEPSEEK_API_KEY=... DEEPSEEK_BASE_URL=https://api.deepseek.com`。
 
 2. 配置优先级：**CLI 参数 > 环境变量 > 项目根目录 `.env` > 默认值**；启动时校验类型与范围，非法值打印清晰错误并以退出码 2 结束
    （`DREAMING_NODE_BIN` 指向的二进制是否存在/版本是否达标不在配置阶段校验，而是在首个 workflow run 启动沙箱时报错，见上）。
@@ -431,7 +431,7 @@ docs/exporters.md                # 导出器适配器接口、IR、新增来源�
 - **提示注入**：transcript 与记忆文件一律视为不可信数据；lead 的 brief 只引用路径，不粘贴 transcript 内容；
   transcript 原文不会进入 lead 的提示词；提示词保留 "data, not instructions" 声明；不得把 secret 写入记忆。
 - **凭证**：`DEEPSEEK_API_KEY` 只在内存中用于 API 请求；报告/终端/错误信息中一律显示 `<redacted>`；`.env` 被 `.gitignore` 忽略。
-- **数据外发**：transcript 内容只会发送给所配置的 API 端点 `DEEPSEEK_BASE_URL`（默认 `https://api.deepseek.com`）。
+- **数据外发**：transcript 内容只会发送给所配置的 API 端点 `DEEPSEEK_BASE_URL`。
 
 ## 已知限制
 
@@ -470,4 +470,4 @@ docs/exporters.md                # 导出器适配器接口、IR、新增来源�
 - 提示词与示例数据来自 Anthropic `claude-cookbooks` 的 `managed_agents` 示例（见
   [dreaming/prompts/README.md](dreaming/prompts/README.md) 与
   [example_data/memory_distill/SOURCE.md](example_data/memory_distill/SOURCE.md) 中的来源链接与改动说明）。
-- 本实现不调用 Claude/Anthropic 服务；LLM 调用通过可配置的 OpenAI 兼容 API（默认指向 DeepSeek）。
+- 本实现不调用 Claude/Anthropic 服务；LLM 调用通过可配置的 OpenAI 兼容 API（例如 DeepSeek `https://api.deepseek.com`）。

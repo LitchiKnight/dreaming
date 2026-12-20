@@ -1129,7 +1129,11 @@ def test_configured_node_bin_from_env_is_used_by_orchestrator(tmp_path):
             "max_concurrency": "8",
             "budget_usd": "5",
         },
-        environ={"DEEPSEEK_API_KEY": TEST_API_KEY, "DREAMING_NODE_BIN": str(wrapper)},
+        environ={
+            "DEEPSEEK_API_KEY": TEST_API_KEY,
+            "DEEPSEEK_BASE_URL": "https://api.deepseek.com",
+            "DREAMING_NODE_BIN": str(wrapper),
+        },
         dotenv={},
         project_root=tmp_path,
     )

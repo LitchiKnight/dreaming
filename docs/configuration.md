@@ -28,8 +28,8 @@ left at its default. This page is the full reference; a test
 
 | Config key | CLI flag | Environment variable | Type | Default | Range | Description | Example |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| api_key | — | DEEPSEEK_API_KEY | string (secret) | — (required) | required (non-empty) | API key for the configured OpenAI-compatible LLM API (default provider: DeepSeek). Read from the environment or the project .env file only; it is redacted in terminal output and reports and must never be committed. | your-deepseek-api-key |
-| base_url | --base-url | DEEPSEEK_BASE_URL | string | https://api.deepseek.com | http:// or https:// URL | Base URL of the OpenAI-compatible LLM API. Defaults to DeepSeek (https://api.deepseek.com; use the root, without any protocol-compatibility sub-path); can point to another OpenAI-compatible endpoint. | https://api.deepseek.com |
+| api_key | — | DEEPSEEK_API_KEY | string (secret) | — (required) | required (non-empty) | API key for the configured OpenAI-compatible LLM API. Read from the environment or the project .env file only; it is redacted in terminal output and reports and must never be committed. | your-deepseek-api-key |
+| base_url | --base-url | DEEPSEEK_BASE_URL | string | — (required) | http:// or https:// URL (required for commands that call the LLM) | Base URL of the OpenAI-compatible LLM API. Required for commands that call the LLM (`run`, `reader`, non-dry-run `nightly`); no default — set it, for example https://api.deepseek.com. Use the root, without any protocol-compatibility sub-path. | https://api.deepseek.com |
 | transcripts | --transcripts | DREAMING_TRANSCRIPTS | path | example_data/memory_distill/transcripts | directory path (relative paths resolve against the project root) | Directory of input transcript files (.txt, .log, .json, .jsonl, .md). Files are read-only. | example_data/memory_distill/transcripts |
 | memory_dir | --memory-dir | DREAMING_MEMORY_DIR | path | memory_store | directory path (relative paths resolve against the project root) | Local wiki-style memory directory (Markdown files + _index.md). Created if missing; updated incrementally on later runs. | memory_store |
 | records_dir | --records-dir | DREAMING_RECORDS_DIR | path | records | directory path (relative paths resolve against the project root) | Root directory for per-run record folders (git-ignored). Each run creates records/<UTC timestamp>/. | records |
@@ -59,11 +59,13 @@ left at its default. This page is the full reference; a test
 - **api_key**: there is no CLI flag on purpose (command lines are visible in process
   lists). Put `DEEPSEEK_API_KEY` in the environment or in `.env`. The project never reads
   `ANTHROPIC_*` variables or calls Anthropic endpoints.
-- **base_url**: the OpenAI-compatible LLM API root; defaults to DeepSeek
-  (`https://api.deepseek.com`) and can be pointed at another OpenAI-compatible endpoint
-  (non-default path, not tested against other providers; pricing estimates use the
-  built-in DeepSeek list prices). The Anthropic-compatible endpoint suffix (`/anthropic`)
-  is a different protocol and should not be used here.
+- **base_url**: the OpenAI-compatible LLM API root. There is no default: set it with
+  `--base-url`, `DEEPSEEK_BASE_URL` or `.env` (for example `https://api.deepseek.com`);
+  commands that call the LLM (`run`, `reader`, non-dry-run `nightly`) fail at
+  configuration validation (exit 2) when it is missing; offline commands do not need it.
+  Pricing estimates use the built-in DeepSeek list prices (unknown models are priced as
+  `deepseek-flash`). The Anthropic-compatible endpoint suffix (`/anthropic`) is a
+  different protocol and should not be used here.
 - **models**: the defaults put the stronger model (`deepseek-v4-pro`) on the lead agent
   and the cheaper model (`deepseek-flash`) on the analyzer and organizer threads. Any
   role can be overridden independently, e.g. all `deepseek-flash` to lower cost. Unknown

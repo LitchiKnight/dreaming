@@ -23,6 +23,7 @@ def test_autouse_fixture_isolates_home_and_default_paths(tmp_path):
     # Defaults resolved from the environment (as cli.main does) stay in tmp_path.
     env = dict(os.environ)
     env["DEEPSEEK_API_KEY"] = "sk-test-isolation"
+    env["DEEPSEEK_BASE_URL"] = "https://api.deepseek.com"
     cfg = resolve_config(cli={}, environ=env, dotenv={})
     for name in (
         "records_dir",

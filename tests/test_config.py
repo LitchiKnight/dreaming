@@ -22,15 +22,20 @@ ENV_EXAMPLE = PROJECT_ROOT / ".env.example"
 def _resolve(tmp_path, cli=None, environ=None, dotenv=None):
     return resolve_config(
         cli=cli or {},
-        environ=environ if environ is not None else {"DEEPSEEK_API_KEY": TEST_API_KEY},
+        environ=environ
+        if environ is not None
+        else {"DEEPSEEK_API_KEY": TEST_API_KEY, "DEEPSEEK_BASE_URL": "https://api.example.com"},
         dotenv=dotenv or {},
         project_root=tmp_path,
     )
 
 
 def test_defaults(tmp_path):
-    cfg = _resolve(tmp_path, environ={"DEEPSEEK_API_KEY": TEST_API_KEY})
-    assert cfg.base_url == "https://api.deepseek.com"
+    cfg = _resolve(
+        tmp_path,
+        environ={"DEEPSEEK_API_KEY": TEST_API_KEY, "DEEPSEEK_BASE_URL": "https://api.example.com"},
+    )
+    assert cfg.base_url == "https://api.example.com"
     assert cfg.transcripts == (tmp_path / "example_data/memory_distill/transcripts").resolve()
     assert cfg.memory_dir == (tmp_path / "memory_store").resolve()
     assert cfg.records_dir == (tmp_path / "records").resolve()
@@ -49,13 +54,38 @@ def test_defaults(tmp_path):
     assert cfg.nightly_log_dir == (Path.home() / ".cache" / "dreaming" / "nightly")
     assert cfg.versions_dir == (tmp_path / "memory_versions").resolve()
     assert cfg.version_retention_days == 30
-    assert all(source == "default" for key, source in cfg.sources.items() if key != "api_key")
+    assert all(
+        source == "default"
+        for key, source in cfg.sources.items()
+        if key not in ("api_key", "base_url")
+    )
     assert cfg.sources["api_key"] == "env"
+    assert cfg.sources["base_url"] == "env"
+
+
+def test_base_url_is_required_with_no_default(tmp_path):
+    with pytest.raises(ConfigError) as info:
+        _resolve(tmp_path, environ={"DEEPSEEK_API_KEY": TEST_API_KEY})
+    text = "\n".join(info.value.errors)
+    assert "base_url" in text and "--base-url" in text and "DEEPSEEK_BASE_URL" in text
+
+    # Offline commands (require_api_key=False) do not need a base_url.
+    cfg = resolve_config(
+        cli={},
+        environ={"DEEPSEEK_API_KEY": TEST_API_KEY},
+        dotenv={},
+        project_root=tmp_path,
+        require_api_key=False,
+    )
+    assert cfg.base_url is None
+    assert cfg.sources["base_url"] == "default"
+    assert cfg.display_dict()["base_url"] == "<unset>"
 
 
 def test_precedence_cli_env_dotenv_default(tmp_path):
     environ = {
         "DEEPSEEK_API_KEY": TEST_API_KEY,
+        "DEEPSEEK_BASE_URL": "https://api.deepseek.com",
         "DREAMING_GROUP_SIZE": "9",
         "DREAMING_MAX_CONCURRENCY": "12",
     }
@@ -122,7 +152,11 @@ EMPTY=
     ],
 )
 def test_invalid_values_fail_with_clear_errors(tmp_path, cli, environ, needle):
-    env = {"DEEPSEEK_API_KEY": TEST_API_KEY} if environ is None else environ
+    env = (
+        {"DEEPSEEK_API_KEY": TEST_API_KEY, "DEEPSEEK_BASE_URL": "https://api.deepseek.com"}
+        if environ is None
+        else environ
+    )
     with pytest.raises(ConfigError) as info:
         _resolve(tmp_path, cli=cli, environ=env)
     text = "\n".join(info.value.errors)
@@ -134,14 +168,22 @@ def test_multiple_errors_are_collected(tmp_path):
         _resolve(tmp_path, cli={"max_concurrency": "999", "thinking": "x"}, environ={})
     joined = "\n".join(info.value.errors)
     assert "DEEPSEEK_API_KEY" in joined
+    assert "base_url" in joined
     assert "--max-concurrency" in joined
     assert "DREAMING_THINKING" in joined
-    assert len(info.value.errors) == 3
+    assert len(info.value.errors) == 4
 
 
 def test_empty_env_model_name_is_rejected(tmp_path):
     with pytest.raises(ConfigError) as info:
-        _resolve(tmp_path, environ={"DEEPSEEK_API_KEY": TEST_API_KEY, "DREAMING_LEAD_MODEL": "  "})
+        _resolve(
+            tmp_path,
+            environ={
+                "DEEPSEEK_API_KEY": TEST_API_KEY,
+                "DEEPSEEK_BASE_URL": "https://api.deepseek.com",
+                "DREAMING_LEAD_MODEL": "  ",
+            },
+        )
     assert "DREAMING_LEAD_MODEL" in str(info.value)
 
 
@@ -382,12 +424,14 @@ def test_cli_invalid_value_exits_2(tmp_path, monkeypatch, capsys):
 
 def test_actual_dotenv_file_is_loaded_and_env_wins(tmp_path):
     (tmp_path / ".env").write_text(
-        "DEEPSEEK_API_KEY=from-dotenv-file\nDREAMING_GROUP_SIZE=7\nDREAMING_THINKING=disabled\n",
+        "DEEPSEEK_API_KEY=from-dotenv-file\nDEEPSEEK_BASE_URL=https://api.example.com\n"
+        "DREAMING_GROUP_SIZE=7\nDREAMING_THINKING=disabled\n",
         encoding="utf-8",
     )
     cfg = resolve_config(cli={}, environ={"DREAMING_GROUP_SIZE": "9"}, dotenv=None, project_root=tmp_path)
     assert cfg.api_key == "from-dotenv-file"
     assert cfg.sources["api_key"] == "dotenv"
+    assert cfg.base_url == "https://api.example.com" and cfg.sources["base_url"] == "dotenv"
     assert cfg.group_size == 9 and cfg.sources["group_size"] == "env"
     assert cfg.thinking == "disabled" and cfg.sources["thinking"] == "dotenv"
     cfg2 = resolve_config(cli={"thinking": "enabled"}, environ={}, dotenv=None, project_root=tmp_path)
@@ -418,7 +462,12 @@ def test_node_bin_is_resolved_from_unified_config(tmp_path):
     assert shown["node_bin"] == "<auto>"
 
     cfg_env = _resolve(
-        tmp_path, environ={"DEEPSEEK_API_KEY": TEST_API_KEY, "DREAMING_NODE_BIN": "/custom/bin/node"}
+        tmp_path,
+        environ={
+            "DEEPSEEK_API_KEY": TEST_API_KEY,
+            "DEEPSEEK_BASE_URL": "https://api.deepseek.com",
+            "DREAMING_NODE_BIN": "/custom/bin/node",
+        },
     )
     assert cfg_env.node_bin == "/custom/bin/node"
     assert cfg_env.sources["node_bin"] == "env"
@@ -426,7 +475,7 @@ def test_node_bin_is_resolved_from_unified_config(tmp_path):
 
     cfg_dotenv = _resolve(
         tmp_path,
-        environ={"DEEPSEEK_API_KEY": TEST_API_KEY},
+        environ={"DEEPSEEK_API_KEY": TEST_API_KEY, "DEEPSEEK_BASE_URL": "https://api.deepseek.com"},
         dotenv={"DREAMING_NODE_BIN": "/from/dotenv/node"},
     )
     assert cfg_dotenv.node_bin == "/from/dotenv/node"
@@ -434,14 +483,23 @@ def test_node_bin_is_resolved_from_unified_config(tmp_path):
 
     cfg_mix = _resolve(
         tmp_path,
-        environ={"DEEPSEEK_API_KEY": TEST_API_KEY, "DREAMING_NODE_BIN": "/env/node"},
+        environ={
+            "DEEPSEEK_API_KEY": TEST_API_KEY,
+            "DEEPSEEK_BASE_URL": "https://api.deepseek.com",
+            "DREAMING_NODE_BIN": "/env/node",
+        },
         dotenv={"DREAMING_NODE_BIN": "/dotenv/node"},
     )
     assert cfg_mix.node_bin == "/env/node"
     assert cfg_mix.sources["node_bin"] == "env"
 
     cfg_blank = _resolve(
-        tmp_path, environ={"DEEPSEEK_API_KEY": TEST_API_KEY, "DREAMING_NODE_BIN": "   "}
+        tmp_path,
+        environ={
+            "DEEPSEEK_API_KEY": TEST_API_KEY,
+            "DEEPSEEK_BASE_URL": "https://api.deepseek.com",
+            "DREAMING_NODE_BIN": "   ",
+        },
     )
     assert cfg_blank.node_bin is None
     assert cfg_blank.display_dict()["node_bin"] == "<auto>"
@@ -449,7 +507,8 @@ def test_node_bin_is_resolved_from_unified_config(tmp_path):
 
 def test_node_bin_from_actual_dotenv_file(tmp_path):
     (tmp_path / ".env").write_text(
-        "DEEPSEEK_API_KEY=from-dotenv-file\nDREAMING_NODE_BIN=/opt/homebrew/bin/node\n",
+        "DEEPSEEK_API_KEY=from-dotenv-file\nDEEPSEEK_BASE_URL=https://api.deepseek.com\n"
+        "DREAMING_NODE_BIN=/opt/homebrew/bin/node\n",
         encoding="utf-8",
     )
     cfg = resolve_config(cli={}, environ={}, dotenv=None, project_root=tmp_path)

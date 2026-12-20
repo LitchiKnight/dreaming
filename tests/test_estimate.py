@@ -138,7 +138,11 @@ def test_estimate_budget_flag_and_unknown_model_note(tmp_path):
 
         cfg2 = resolve_config(
             cli={"budget_usd": "5"},
-            environ={"DEEPSEEK_API_KEY": TEST_API_KEY, "DREAMING_LEAD_MODEL": "mystery-model"},
+            environ={
+                "DEEPSEEK_API_KEY": TEST_API_KEY,
+                "DEEPSEEK_BASE_URL": "https://api.deepseek.com",
+                "DREAMING_LEAD_MODEL": "mystery-model",
+            },
             dotenv={},
             project_root=tmp_path,
         )
@@ -184,7 +188,7 @@ def resolve_config_for_example(tmp_path):
 
     return resolve_config(
         cli={"budget_usd": "5"},
-        environ={"DEEPSEEK_API_KEY": TEST_API_KEY},
+        environ={"DEEPSEEK_API_KEY": TEST_API_KEY, "DEEPSEEK_BASE_URL": "https://api.deepseek.com"},
         dotenv={},
         project_root=tmp_path,
     )

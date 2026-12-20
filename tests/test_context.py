@@ -109,7 +109,7 @@ def test_build_context_errors_for_missing_and_empty(tmp_path):
 def _cfg(tmp_path, mem):
     return resolve_config(
         cli={"memory_dir": str(mem)},
-        environ={"DEEPSEEK_API_KEY": TEST_API_KEY},
+        environ={"DEEPSEEK_API_KEY": TEST_API_KEY, "DEEPSEEK_BASE_URL": "https://api.deepseek.com"},
         dotenv={},
         project_root=tmp_path,
     )

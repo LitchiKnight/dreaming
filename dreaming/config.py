@@ -85,7 +85,7 @@ CONFIG_SPECS: tuple[ConfigSpec, ...] = (
         default=None,
         range_text="required (non-empty)",
         description=(
-            "API key for the configured OpenAI-compatible LLM API (default provider: DeepSeek). "
+            "API key for the configured OpenAI-compatible LLM API. "
             "Read from the environment or the project .env file only; "
             "it is redacted in terminal output and reports and must never be committed."
         ),
@@ -97,14 +97,16 @@ CONFIG_SPECS: tuple[ConfigSpec, ...] = (
         cli="--base-url",
         env="DEEPSEEK_BASE_URL",
         kind="str",
-        default="https://api.deepseek.com",
-        range_text="http:// or https:// URL",
+        default=None,
+        range_text="http:// or https:// URL (required for commands that call the LLM)",
         description=(
-            "Base URL of the OpenAI-compatible LLM API. Defaults to DeepSeek "
-            "(https://api.deepseek.com; use the root, without any protocol-compatibility "
-            "sub-path); can point to another OpenAI-compatible endpoint."
+            "Base URL of the OpenAI-compatible LLM API. Required for commands that call "
+            "the LLM (`run`, `reader`, non-dry-run `nightly`); no default — set it, for "
+            "example https://api.deepseek.com. Use the root, without any "
+            "protocol-compatibility sub-path."
         ),
         example="https://api.deepseek.com",
+        default_display="— (required)",
         commands=("run", "nightly", "reader"),
     ),
     ConfigSpec(
@@ -461,7 +463,7 @@ class ConfigError(ValueError):
 @dataclass(frozen=True)
 class Config:
     api_key: str | None = field(repr=False)
-    base_url: str
+    base_url: str | None
     transcripts: Path
     memory_dir: Path
     records_dir: Path
@@ -536,6 +538,8 @@ def _display_value(spec: ConfigSpec, value: Any) -> Any:
     if spec.key == "instructions":
         return f"<set: {len(value)} chars>" if value else "<unset>"
     if spec.key == "instructions_file":
+        return str(value) if value else "<unset>"
+    if spec.key == "base_url":
         return str(value) if value else "<unset>"
     if value is None:
         return "<auto>"
@@ -792,16 +796,22 @@ def resolve_config(
         if not re.match(r"^https?://[^\s/]+", base_url):
             errors.append(
                 f"base_url ({base_url!r}): must be an http:// or https:// URL "
-                f"(for example https://api.deepseek.com)."
+                f"(for example https://api.example.com)."
             )
             values.pop("base_url", None)
+    elif require_api_key:
+        errors.append(
+            "base_url is required but is not set. Pass --base-url, or set "
+            f"{SPECS_BY_KEY['base_url'].env} in the environment or in "
+            f"{project_root / '.env'} (see docs/configuration.md)."
+        )
 
     if errors:
         raise ConfigError(errors)
 
     return Config(
         api_key=values.get("api_key"),
-        base_url=values["base_url"],
+        base_url=values.get("base_url"),
         transcripts=values["transcripts"],
         memory_dir=values["memory_dir"],
         records_dir=values["records_dir"],

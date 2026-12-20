@@ -440,6 +440,7 @@ def test_dry_run_reads_only_and_corrupt_state_exits_2(tmp_path, monkeypatch, cap
 
     # corrupt state via CLI exits 2 and writes no records/memory
     monkeypatch.setenv("DEEPSEEK_API_KEY", TEST_API_KEY)
+    monkeypatch.setenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
     code5 = cli.main(
         [
             "nightly",
@@ -735,6 +736,7 @@ def test_nightly_builtin_export_budget_precheck_and_config_errors(tmp_path, monk
 
     # config errors: both modes, partial flags, unknown source -> exit 2 and state not advanced
     monkeypatch.setenv("DEEPSEEK_API_KEY", TEST_API_KEY)
+    monkeypatch.setenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
     base_flags = [
         "--memory-dir", str(tmp_path / "m2"),
         "--records-dir", str(tmp_path / "r2"),

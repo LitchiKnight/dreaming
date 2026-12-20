@@ -20,6 +20,7 @@ def make_config(tmp_path: Path, **overrides: Any) -> Config:
     """Build a Config rooted in tmp_path using CLI-level raw values."""
     tmp_path = Path(tmp_path)
     cli: dict[str, Any] = {
+        "base_url": "https://api.deepseek.com",
         "transcripts": str(tmp_path / "transcripts"),
         "memory_dir": str(tmp_path / "memory_store"),
         "records_dir": str(tmp_path / "records"),

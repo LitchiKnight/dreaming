@@ -60,7 +60,7 @@ INSTRUCTIONS = "Prefer release facts.\nKeep entries concise."
 def _resolve(tmp_path, cli=None, environ=None, dotenv=None):
     return resolve_config(
         cli=cli or {},
-        environ=environ if environ is not None else {"DEEPSEEK_API_KEY": TEST_API_KEY},
+        environ=environ if environ is not None else {"DEEPSEEK_API_KEY": TEST_API_KEY, "DEEPSEEK_BASE_URL": "https://api.deepseek.com"},
         dotenv=dotenv or {},
         project_root=tmp_path,
     )
@@ -102,7 +102,7 @@ def test_unset_or_blank_instructions_keep_prompts_byte_identical(tmp_path):
 
     cfg_env_blank = _resolve(
         tmp_path,
-        environ={"DEEPSEEK_API_KEY": TEST_API_KEY, "DREAMING_INSTRUCTIONS": "  \n "},
+        environ={"DEEPSEEK_API_KEY": TEST_API_KEY, "DEEPSEEK_BASE_URL": "https://api.deepseek.com", "DREAMING_INSTRUCTIONS": "  \n "},
     )
     assert cfg_env_blank.instructions == ""
     assert build_analyzer_system(cfg_env_blank, cfg_env_blank.memory_dir) == analyzer
@@ -118,13 +118,13 @@ def test_instructions_precedence_and_trimming(tmp_path):
     dotenv = {"DREAMING_INSTRUCTIONS": "  from-dotenv\nsecond line  "}
     cfg_dot = _resolve(
         tmp_path,
-        environ={"DEEPSEEK_API_KEY": TEST_API_KEY},
+        environ={"DEEPSEEK_API_KEY": TEST_API_KEY, "DEEPSEEK_BASE_URL": "https://api.deepseek.com"},
         dotenv=dotenv,
     )
     assert cfg_dot.instructions == "from-dotenv\nsecond line"
     assert cfg_dot.sources["instructions"] == "dotenv"
 
-    environ = {"DEEPSEEK_API_KEY": TEST_API_KEY, "DREAMING_INSTRUCTIONS": "from-env"}
+    environ = {"DEEPSEEK_API_KEY": TEST_API_KEY, "DEEPSEEK_BASE_URL": "https://api.deepseek.com", "DREAMING_INSTRUCTIONS": "from-env"}
     cfg_env = _resolve(tmp_path, environ=environ, dotenv=dotenv)
     assert cfg_env.instructions == "from-env"
     assert cfg_env.sources["instructions"] == "env"
@@ -140,7 +140,8 @@ def test_instructions_precedence_and_trimming(tmp_path):
 
     # actual .env file is loaded as the lowest-precedence non-default source
     (tmp_path / ".env").write_text(
-        "DEEPSEEK_API_KEY=from-dotenv-key\nDREAMING_INSTRUCTIONS=from-actual-dotenv\n",
+        "DEEPSEEK_API_KEY=from-dotenv-key\nDEEPSEEK_BASE_URL=https://api.deepseek.com\n"
+        "DREAMING_INSTRUCTIONS=from-actual-dotenv\n",
         encoding="utf-8",
     )
     cfg_file = resolve_config(cli={}, environ={}, dotenv=None, project_root=tmp_path)
@@ -263,7 +264,7 @@ def test_instructions_file_loading_blank_and_sources(tmp_path):
     cfg_env = _resolve(
         tmp_path,
         environ={
-            "DEEPSEEK_API_KEY": TEST_API_KEY,
+            "DEEPSEEK_API_KEY": TEST_API_KEY, "DEEPSEEK_BASE_URL": "https://api.deepseek.com",
             "DREAMING_INSTRUCTIONS_FILE": "instructions.txt",
         },
     )
@@ -272,7 +273,7 @@ def test_instructions_file_loading_blank_and_sources(tmp_path):
     assert cfg_env.sources["instructions_file"] == "env"
     cfg_dot = _resolve(
         tmp_path,
-        environ={"DEEPSEEK_API_KEY": TEST_API_KEY},
+        environ={"DEEPSEEK_API_KEY": TEST_API_KEY, "DEEPSEEK_BASE_URL": "https://api.deepseek.com"},
         dotenv={"DREAMING_INSTRUCTIONS_FILE": "instructions.txt"},
     )
     assert cfg_dot.instructions == cfg.instructions
@@ -318,7 +319,7 @@ def test_instructions_mutual_exclusion(tmp_path):
             tmp_path,
             cli={"instructions_file": str(file_path)},
             environ={
-                "DEEPSEEK_API_KEY": TEST_API_KEY,
+                "DEEPSEEK_API_KEY": TEST_API_KEY, "DEEPSEEK_BASE_URL": "https://api.deepseek.com",
                 "DREAMING_INSTRUCTIONS": "env text",
             },
         )
@@ -350,7 +351,7 @@ def test_blank_instructions_file_does_not_conflict_with_instructions(tmp_path):
     # env instructions + dotenv blank instructions_file -> still no conflict
     cfg_mixed = _resolve(
         tmp_path,
-        environ={"DEEPSEEK_API_KEY": TEST_API_KEY, "DREAMING_INSTRUCTIONS": "from env"},
+        environ={"DEEPSEEK_API_KEY": TEST_API_KEY, "DEEPSEEK_BASE_URL": "https://api.deepseek.com", "DREAMING_INSTRUCTIONS": "from env"},
         dotenv={"DREAMING_INSTRUCTIONS_FILE": "blank.txt"},
     )
     assert cfg_mixed.instructions == "from env"
@@ -359,7 +360,7 @@ def test_blank_instructions_file_does_not_conflict_with_instructions(tmp_path):
     # env blank instructions + non-empty instructions_file -> file content wins
     cfg_blank_cli = _resolve(
         tmp_path,
-        environ={"DEEPSEEK_API_KEY": TEST_API_KEY, "DREAMING_INSTRUCTIONS": "   "},
+        environ={"DEEPSEEK_API_KEY": TEST_API_KEY, "DEEPSEEK_BASE_URL": "https://api.deepseek.com", "DREAMING_INSTRUCTIONS": "   "},
         dotenv={"DREAMING_INSTRUCTIONS_FILE": "prefs.txt"},
     )
     assert cfg_blank_cli.instructions == "from file\nsecond line"
@@ -457,6 +458,7 @@ def test_instructions_file_errors(tmp_path, monkeypatch):
 
 def test_instructions_cli_errors_exit_2(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("DEEPSEEK_API_KEY", TEST_API_KEY)
+    monkeypatch.setenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
     monkeypatch.delenv("DREAMING_INSTRUCTIONS", raising=False)
     monkeypatch.delenv("DREAMING_INSTRUCTIONS_FILE", raising=False)
     file_path = tmp_path / "i.txt"

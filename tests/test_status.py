@@ -522,7 +522,7 @@ def test_new_config_specs_cli_docs_and_env_example(tmp_path):
 
     cfg = resolve_config(
         cli={},
-        environ={"DEEPSEEK_API_KEY": TEST_API_KEY},
+        environ={"DEEPSEEK_API_KEY": TEST_API_KEY, "DEEPSEEK_BASE_URL": "https://api.deepseek.com"},
         dotenv={},
         project_root=tmp_path,
     )
@@ -536,7 +536,7 @@ def test_new_config_specs_cli_docs_and_env_example(tmp_path):
             "nightly_history_file": "hist/custom.jsonl",
             "dashboard_html": "dash/custom.html",
         },
-        environ={"DEEPSEEK_API_KEY": TEST_API_KEY},
+        environ={"DEEPSEEK_API_KEY": TEST_API_KEY, "DEEPSEEK_BASE_URL": "https://api.deepseek.com"},
         dotenv={},
         project_root=tmp_path,
     )
@@ -547,6 +547,7 @@ def test_new_config_specs_cli_docs_and_env_example(tmp_path):
         cli={},
         environ={
             "DEEPSEEK_API_KEY": TEST_API_KEY,
+            "DEEPSEEK_BASE_URL": "https://api.deepseek.com",
             "DREAMING_NIGHTLY_HISTORY_FILE": str(tmp_path / "env.jsonl"),
             "DREAMING_DASHBOARD_HTML": str(tmp_path / "env.html"),
         },

@@ -20,7 +20,7 @@ left at its default. This page is the full reference; a test
   `node_bin` below.)
 - Relative paths are resolved against the project root (the directory containing
   `run_dream.py`), not the current working directory.
-- The effective configuration is printed (with `DEEPSEEK_API_KEY` shown as `<redacted>`)
+- The effective configuration is printed (with `DREAMING_API_KEY` shown as `<redacted>`)
   at the start of every run, at the top of `report.md` and in `report.json`. The API key
   and any secret value are never written to logs, records or reports.
 
@@ -28,14 +28,14 @@ left at its default. This page is the full reference; a test
 
 | Config key | CLI flag | Environment variable | Type | Default | Range | Description | Example |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| api_key | — | DEEPSEEK_API_KEY | string (secret) | — (required) | required (non-empty) | API key for the configured OpenAI-compatible LLM API. Read from the environment or the project .env file only; it is redacted in terminal output and reports and must never be committed. | your-deepseek-api-key |
-| base_url | --base-url | DEEPSEEK_BASE_URL | string | — (required) | http:// or https:// URL (required for commands that call the LLM) | Base URL of the OpenAI-compatible LLM API. Required for commands that call the LLM (`run`, `reader`, non-dry-run `nightly`); no default — set it, for example https://api.deepseek.com. Use the root, without any protocol-compatibility sub-path. | https://api.deepseek.com |
+| api_key | — | DREAMING_API_KEY | string (secret) | — (required) | required (non-empty) | API key for the configured OpenAI-compatible LLM API. Read from the environment or the project .env file only; it is redacted in terminal output and reports and must never be committed. | your-deepseek-api-key |
+| base_url | --base-url | DREAMING_BASE_URL | string | — (required) | http:// or https:// URL (required for commands that call the LLM) | Base URL of the OpenAI-compatible LLM API. Required for commands that call the LLM (`run`, `reader`, non-dry-run `nightly`); no default — set it, for example https://api.deepseek.com. Use the root, without any protocol-compatibility sub-path. | https://api.deepseek.com |
 | transcripts | --transcripts | DREAMING_TRANSCRIPTS | path | example_data/memory_distill/transcripts | directory path (relative paths resolve against the project root) | Directory of input transcript files (.txt, .log, .json, .jsonl, .md). Files are read-only. | example_data/memory_distill/transcripts |
 | memory_dir | --memory-dir | DREAMING_MEMORY_DIR | path | memory_store | directory path (relative paths resolve against the project root) | Local wiki-style memory directory (Markdown files + _index.md). Created if missing; updated incrementally on later runs. | memory_store |
 | records_dir | --records-dir | DREAMING_RECORDS_DIR | path | records | directory path (relative paths resolve against the project root) | Root directory for per-run record folders (git-ignored). Each run creates records/<UTC timestamp>/. | records |
-| lead_model | — | DREAMING_LEAD_MODEL | string | deepseek-v4-pro | non-empty model name | Model for the lead agent that writes and starts the workflow. | deepseek-v4-pro |
-| analyzer_model | — | DREAMING_ANALYZER_MODEL | string | deepseek-flash | non-empty model name | Model for transcript-analyzer agent threads (one per transcript). | deepseek-flash |
-| organizer_model | — | DREAMING_ORGANIZER_MODEL | string | deepseek-flash | non-empty model name | Model for the single memory-organizer thread run after all analyzers. | deepseek-flash |
+| lead_model | — | DREAMING_LEAD_MODEL | string | — (required) | non-empty model name | Model for the lead agent that writes and starts the workflow. Required for commands that call the LLM (`run`, `reader`, non-dry-run `nightly`) and for `estimate`; no default. | deepseek-v4-pro |
+| analyzer_model | — | DREAMING_ANALYZER_MODEL | string | — (required) | non-empty model name | Model for transcript-analyzer agent threads (one per transcript). Required for commands that call the LLM (`run`, `reader`, non-dry-run `nightly`) and for `estimate`; no default. | deepseek-flash |
+| organizer_model | — | DREAMING_ORGANIZER_MODEL | string | — (required) | non-empty model name | Model for the single memory-organizer thread run after all analyzers. Required for commands that call the LLM (`run`, `reader`, non-dry-run `nightly`) and for `estimate`; no default. | deepseek-flash |
 | node_bin | — | DREAMING_NODE_BIN | string | — (auto-detect) | existing Node.js (v22+) executable path or command name; unset = auto-detect | Node.js (v22 or newer) executable used to run workflow scripts in the sandbox. When unset, the engine looks for node on PATH, then common install locations. | /opt/homebrew/bin/node |
 | max_concurrency | --max-concurrency | DREAMING_MAX_CONCURRENCY | integer | 64 | 1–64 | Maximum number of agent threads running at the same time in the workflow engine; extra step.agent calls queue until a slot frees. | 8 |
 | group_size | --group-size | DREAMING_GROUP_SIZE | integer | 20 | 1–500 | Group size written into the work request sent to the lead ("groups of about N"); the lead shapes the workflow script around it. | 5 |
@@ -43,7 +43,7 @@ left at its default. This page is the full reference; a test
 | budget_usd | --budget-usd | DREAMING_BUDGET_USD | number | 5 | > 0 and ≤ 10000 | Estimated-cost ceiling in USD for the whole run (lead + all agent threads). No new LLM request is sent once the estimated cost reaches it. | 5 |
 | thinking | --thinking | DREAMING_THINKING | enum | enabled | enabled \| disabled | Thinking mode for every request (DeepSeek-style thinking parameter). With tools, reasoning_content is sent back with the assistant history; disabled lowers cost. | enabled |
 | context_max_chars | context: --max-chars; reader: --inject-max-chars | DREAMING_CONTEXT_MAX_CHARS | integer | 4096 | 512–1,000,000 | Maximum length in characters of the memory context text built by `context` (`--max-chars`) and injected into the reader system prompt (`--inject-max-chars`). The whole output always stays within the limit. | 4096 |
-| reader_model | --reader-model | DREAMING_READER_MODEL | string | deepseek-flash | non-empty model name | Model for the read-only `reader` project-assistant session. | deepseek-flash |
+| reader_model | --reader-model | DREAMING_READER_MODEL | string | — (required) | non-empty model name | Model for the read-only `reader` project-assistant session. Required for commands that call the LLM (`run`, `reader`, non-dry-run `nightly`) and for `estimate`; no default. | deepseek-flash |
 | reader_max_turns | --reader-max-turns | DREAMING_READER_MAX_TURNS | integer | 12 | 1–100 | Maximum model turns for the `reader` session (CLI alias: --max-turns); when the reader has not answered by then it fails with exit code 1. | 12 |
 | nightly_state_file | --nightly-state-file | DREAMING_NIGHTLY_STATE_FILE | path | ~/.cache/dreaming/nightly.json | file path (written 0600, atomic) | State file for `nightly`: remembers the last successful run start (window since), status and exit code. Created on first non-dry run; a corrupt file is a configuration error (exit 2). | ~/.cache/dreaming/nightly.json |
 | nightly_log_dir | --nightly-log-dir | DREAMING_NIGHTLY_LOG_DIR | path | ~/.cache/dreaming/nightly | directory path (created 0700; log files 0600) | Directory for `nightly` run logs (one <UTC timestamp>.log per non-dry run, never pruned automatically; may contain transcript/memory excerpts). | ~/.cache/dreaming/nightly |
@@ -57,19 +57,23 @@ left at its default. This page is the full reference; a test
 ## Notes on specific options
 
 - **api_key**: there is no CLI flag on purpose (command lines are visible in process
-  lists). Put `DEEPSEEK_API_KEY` in the environment or in `.env`. The project never reads
+  lists). Put `DREAMING_API_KEY` in the environment or in `.env`. The project never reads
   `ANTHROPIC_*` variables or calls Anthropic endpoints.
 - **base_url**: the OpenAI-compatible LLM API root. There is no default: set it with
-  `--base-url`, `DEEPSEEK_BASE_URL` or `.env` (for example `https://api.deepseek.com`);
+  `--base-url`, `DREAMING_BASE_URL` or `.env` (for example `https://api.deepseek.com`);
   commands that call the LLM (`run`, `reader`, non-dry-run `nightly`) fail at
   configuration validation (exit 2) when it is missing; offline commands do not need it.
   Pricing estimates use the built-in DeepSeek list prices (unknown models are priced as
   `deepseek-flash`). The Anthropic-compatible endpoint suffix (`/anthropic`) is a
   different protocol and should not be used here.
-- **models**: the defaults put the stronger model (`deepseek-v4-pro`) on the lead agent
-  and the cheaper model (`deepseek-flash`) on the analyzer and organizer threads. Any
-  role can be overridden independently, e.g. all `deepseek-flash` to lower cost. Unknown
-  model names are priced using `deepseek-flash` rates and flagged in the report notes.
+- **models**: there are no built-in model defaults. `DREAMING_LEAD_MODEL`,
+  `DREAMING_ANALYZER_MODEL`, `DREAMING_ORGANIZER_MODEL` and `DREAMING_READER_MODEL`
+  (or `--reader-model`) must be set (example for DeepSeek: `deepseek-v4-pro` on the
+  lead agent, `deepseek-flash` on the analyzer, organizer and reader threads); commands
+  that call the LLM and `estimate` fail at configuration validation (exit 2) when a
+  model is missing. Roles can differ freely, e.g. all `deepseek-flash` to lower cost.
+  Unknown model names are priced using `deepseek-flash` rates and flagged in the report
+  notes.
 - **thinking**: `enabled` (default) sends `thinking: {"type": "enabled"}` with each
   request and returns the model's `reasoning_content` verbatim in the assistant history
   alongside tool calls. `disabled` sends `thinking: {"type": "disabled"}` and reduces cost.
@@ -173,8 +177,9 @@ left at its default. This page is the full reference; a test
   reconstruct the same state and `show`/`diff`/`restore` never lose untouched files;
   blobs referenced by the checkpoint are kept while truly orphaned blobs are removed.
 - **Offline commands**: `context`, `versions *`, `export`, `estimate`, `status` and
-  `nightly --dry-run` do not require `DEEPSEEK_API_KEY`, make no network requests and
-  call no LLM. `run`, `reader` and non-dry-run `nightly` still require the key (exit 2).
+  `nightly --dry-run` do not require `DREAMING_API_KEY` or `base_url`, make no network
+  requests and call no LLM. `estimate` still requires the model settings (used for
+  pricing). `run`, `reader` and non-dry-run `nightly` still require the key (exit 2).
   `status` is read-only except that `--html` writes the dashboard file.
 - **CLI flags per command**: the table above lists the primary CLI flags. `run` and
   `nightly` accept `--base-url`, `--transcripts`, `--memory-dir`, `--records-dir`,
@@ -385,6 +390,8 @@ python run_dream.py versions redact --secret-file ~/.secrets.txt
 
 ### Estimate cost without running (`estimate`, offline)
 
+`estimate` needs the model settings (for pricing) but no API key/base URL, and creates no files.
+
 ```bash
 python run_dream.py estimate
 python run_dream.py estimate --budget-usd 0.20
@@ -392,19 +399,21 @@ python run_dream.py estimate --budget-usd 0.20
 
 ## `.env` example
 
-Copy `.env.example` to `.env` (git-ignored) and fill in your key:
+Copy `.env.example` to `.env` (git-ignored) and fill in your key, API base URL and
+models:
 
 ```dotenv
-DEEPSEEK_API_KEY=your-deepseek-api-key
-# DREAMING_LEAD_MODEL=deepseek-v4-pro
-# DREAMING_ANALYZER_MODEL=deepseek-flash
-# DREAMING_ORGANIZER_MODEL=deepseek-flash
+DREAMING_API_KEY=your-api-key
+DREAMING_BASE_URL=https://api.deepseek.com
+DREAMING_LEAD_MODEL=deepseek-v4-pro
+DREAMING_ANALYZER_MODEL=deepseek-flash
+DREAMING_ORGANIZER_MODEL=deepseek-flash
+DREAMING_READER_MODEL=deepseek-flash
 # DREAMING_MAX_CONCURRENCY=64
 # DREAMING_GROUP_SIZE=20
 # DREAMING_THINKING=enabled
 # DREAMING_NODE_BIN=/opt/homebrew/bin/node
 # DREAMING_CONTEXT_MAX_CHARS=4096
-# DREAMING_READER_MODEL=deepseek-flash
 # DREAMING_READER_MAX_TURNS=12
 # DREAMING_NIGHTLY_STATE_FILE=~/.cache/dreaming/nightly.json
 # DREAMING_NIGHTLY_LOG_DIR=~/.cache/dreaming/nightly

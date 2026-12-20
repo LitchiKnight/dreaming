@@ -80,7 +80,7 @@ CONFIG_SPECS: tuple[ConfigSpec, ...] = (
     ConfigSpec(
         key="api_key",
         cli=None,
-        env="DEEPSEEK_API_KEY",
+        env="DREAMING_API_KEY",
         kind="secret",
         default=None,
         range_text="required (non-empty)",
@@ -95,7 +95,7 @@ CONFIG_SPECS: tuple[ConfigSpec, ...] = (
     ConfigSpec(
         key="base_url",
         cli="--base-url",
-        env="DEEPSEEK_BASE_URL",
+        env="DREAMING_BASE_URL",
         kind="str",
         default=None,
         range_text="http:// or https:// URL (required for commands that call the LLM)",
@@ -156,30 +156,45 @@ CONFIG_SPECS: tuple[ConfigSpec, ...] = (
         cli=None,
         env="DREAMING_LEAD_MODEL",
         kind="str",
-        default="deepseek-v4-pro",
+        default=None,
         range_text="non-empty model name",
-        description="Model for the lead agent that writes and starts the workflow.",
+        description=(
+            "Model for the lead agent that writes and starts the workflow. Required for "
+            "commands that call the LLM (`run`, `reader`, non-dry-run `nightly`) and for "
+            "`estimate`; no default."
+        ),
         example="deepseek-v4-pro",
+        default_display="— (required)",
     ),
     ConfigSpec(
         key="analyzer_model",
         cli=None,
         env="DREAMING_ANALYZER_MODEL",
         kind="str",
-        default="deepseek-flash",
+        default=None,
         range_text="non-empty model name",
-        description="Model for transcript-analyzer agent threads (one per transcript).",
+        description=(
+            "Model for transcript-analyzer agent threads (one per transcript). Required for "
+            "commands that call the LLM (`run`, `reader`, non-dry-run `nightly`) and for "
+            "`estimate`; no default."
+        ),
         example="deepseek-flash",
+        default_display="— (required)",
     ),
     ConfigSpec(
         key="organizer_model",
         cli=None,
         env="DREAMING_ORGANIZER_MODEL",
         kind="str",
-        default="deepseek-flash",
+        default=None,
         range_text="non-empty model name",
-        description="Model for the single memory-organizer thread run after all analyzers.",
+        description=(
+            "Model for the single memory-organizer thread run after all analyzers. Required "
+            "for commands that call the LLM (`run`, `reader`, non-dry-run `nightly`) and "
+            "for `estimate`; no default."
+        ),
         example="deepseek-flash",
+        default_display="— (required)",
     ),
     ConfigSpec(
         key="node_bin",
@@ -296,10 +311,15 @@ CONFIG_SPECS: tuple[ConfigSpec, ...] = (
         cli="--reader-model",
         env="DREAMING_READER_MODEL",
         kind="str",
-        default="deepseek-flash",
+        default=None,
         range_text="non-empty model name",
-        description="Model for the read-only `reader` project-assistant session.",
+        description=(
+            "Model for the read-only `reader` project-assistant session. Required for "
+            "commands that call the LLM (`run`, `reader`, non-dry-run `nightly`) and for "
+            "`estimate`; no default."
+        ),
         example="deepseek-flash",
+        default_display="— (required)",
         commands=("reader",),
     ),
     ConfigSpec(
@@ -467,16 +487,16 @@ class Config:
     transcripts: Path
     memory_dir: Path
     records_dir: Path
-    lead_model: str
-    analyzer_model: str
-    organizer_model: str
+    lead_model: str | None
+    analyzer_model: str | None
+    organizer_model: str | None
     max_concurrency: int
     group_size: int
     run_timeout_minutes: int
     budget_usd: float
     thinking: str
     context_max_chars: int = 4096
-    reader_model: str = "deepseek-flash"
+    reader_model: str | None = None
     reader_max_turns: int = 12
     nightly_state_file: Path = field(default_factory=lambda: Path.home() / ".cache" / "dreaming" / "nightly.json")
     nightly_log_dir: Path = field(default_factory=lambda: Path.home() / ".cache" / "dreaming" / "nightly")
@@ -539,7 +559,7 @@ def _display_value(spec: ConfigSpec, value: Any) -> Any:
         return f"<set: {len(value)} chars>" if value else "<unset>"
     if spec.key == "instructions_file":
         return str(value) if value else "<unset>"
-    if spec.key == "base_url":
+    if spec.key in ("base_url", "lead_model", "analyzer_model", "organizer_model", "reader_model"):
         return str(value) if value else "<unset>"
     if value is None:
         return "<auto>"
@@ -706,19 +726,25 @@ def resolve_config(
     project_root: Path | None = None,
     *,
     require_api_key: bool = True,
+    require_models: bool | None = None,
 ) -> Config:
     """Resolve and validate the effective configuration.
 
     ``cli`` is keyed by spec key; values are raw strings (or None when the flag was
     not passed). Raises ConfigError collecting every invalid option. When
     ``require_api_key`` is False (offline commands), a missing/blank API key is
-    allowed and resolved to None.
+    allowed and resolved to None. ``require_models`` (default: same as
+    ``require_api_key``) requires the four model settings (lead, analyzer,
+    organizer, reader); there are no built-in model defaults.
     """
     cli = cli or {}
     environ = os.environ if environ is None else environ
     project_root = PROJECT_ROOT if project_root is None else Path(project_root)
     if dotenv is None:
         dotenv = load_dotenv(project_root / ".env")
+
+    if require_models is None:
+        require_models = require_api_key
 
     errors: list[str] = []
     values: dict[str, Any] = {}
@@ -806,6 +832,15 @@ def resolve_config(
             f"{project_root / '.env'} (see docs/configuration.md)."
         )
 
+    if require_models:
+        for model_key in ("lead_model", "analyzer_model", "organizer_model", "reader_model"):
+            if not values.get(model_key):
+                spec = SPECS_BY_KEY[model_key]
+                errors.append(
+                    f"{model_key} is required but is not set. Set {spec.env} in the "
+                    f"environment or in {project_root / '.env'} (see docs/configuration.md)."
+                )
+
     if errors:
         raise ConfigError(errors)
 
@@ -815,16 +850,16 @@ def resolve_config(
         transcripts=values["transcripts"],
         memory_dir=values["memory_dir"],
         records_dir=values["records_dir"],
-        lead_model=values["lead_model"],
-        analyzer_model=values["analyzer_model"],
-        organizer_model=values["organizer_model"],
+        lead_model=values.get("lead_model"),
+        analyzer_model=values.get("analyzer_model"),
+        organizer_model=values.get("organizer_model"),
         max_concurrency=values["max_concurrency"],
         group_size=values["group_size"],
         run_timeout_minutes=values["run_timeout_minutes"],
         budget_usd=values["budget_usd"],
         thinking=values["thinking"],
         context_max_chars=values["context_max_chars"],
-        reader_model=values["reader_model"],
+        reader_model=values.get("reader_model"),
         reader_max_turns=values["reader_max_turns"],
         nightly_state_file=values["nightly_state_file"],
         nightly_log_dir=values["nightly_log_dir"],

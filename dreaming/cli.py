@@ -306,8 +306,9 @@ def _top_help() -> str:
         + commands
         + "\n\n"
         "Configuration precedence: CLI flag > environment variable > project .env > default.\n"
-        "Offline commands (context, export, versions, estimate, status, nightly --dry-run) need no "
-        "DEEPSEEK_API_KEY and make no network requests.\n"
+        "Offline commands (context, export, versions, status, nightly --dry-run) need no "
+        "DREAMING_API_KEY and make no network requests; estimate needs the model settings "
+        "(for pricing) but no API key.\n"
         "See docs/configuration.md for every option and scenario examples.\n\n"
         + run_help
     )
@@ -376,8 +377,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         require_key = command in ("run", "reader") or (
             command == "nightly" and not bool(getattr(namespace, "dry_run", False))
         )
+        require_models = require_key or command == "estimate"
         try:
-            config = resolve_config(cli=cli_values, require_api_key=require_key)
+            config = resolve_config(
+                cli=cli_values,
+                require_api_key=require_key,
+                require_models=require_models,
+            )
         except ConfigError as exc:
             print("Configuration error:", file=sys.stderr)
             for error in exc.errors:

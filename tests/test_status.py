@@ -15,7 +15,7 @@ from dreaming.status import (
     run_status,
     status_payload,
 )
-from helpers import TEST_API_KEY
+from helpers import TEST_API_KEY, TEST_MODEL_ENV
 from monitoring_helpers import (
     add_record,
     build_fixture,
@@ -522,7 +522,7 @@ def test_new_config_specs_cli_docs_and_env_example(tmp_path):
 
     cfg = resolve_config(
         cli={},
-        environ={"DEEPSEEK_API_KEY": TEST_API_KEY, "DEEPSEEK_BASE_URL": "https://api.deepseek.com"},
+        environ={"DREAMING_API_KEY": TEST_API_KEY, "DREAMING_BASE_URL": "https://api.deepseek.com", **TEST_MODEL_ENV},
         dotenv={},
         project_root=tmp_path,
     )
@@ -536,7 +536,7 @@ def test_new_config_specs_cli_docs_and_env_example(tmp_path):
             "nightly_history_file": "hist/custom.jsonl",
             "dashboard_html": "dash/custom.html",
         },
-        environ={"DEEPSEEK_API_KEY": TEST_API_KEY, "DEEPSEEK_BASE_URL": "https://api.deepseek.com"},
+        environ={"DREAMING_API_KEY": TEST_API_KEY, "DREAMING_BASE_URL": "https://api.deepseek.com", **TEST_MODEL_ENV},
         dotenv={},
         project_root=tmp_path,
     )
@@ -546,8 +546,9 @@ def test_new_config_specs_cli_docs_and_env_example(tmp_path):
     cfg_env = resolve_config(
         cli={},
         environ={
-            "DEEPSEEK_API_KEY": TEST_API_KEY,
-            "DEEPSEEK_BASE_URL": "https://api.deepseek.com",
+            **TEST_MODEL_ENV,
+            "DREAMING_API_KEY": TEST_API_KEY,
+            "DREAMING_BASE_URL": "https://api.deepseek.com",
             "DREAMING_NIGHTLY_HISTORY_FILE": str(tmp_path / "env.jsonl"),
             "DREAMING_DASHBOARD_HTML": str(tmp_path / "env.html"),
         },

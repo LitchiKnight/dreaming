@@ -460,7 +460,7 @@ def test_redact_versions_memory_and_records(tmp_path):
 
 
 def test_redact_without_include_records_leaves_records_and_cli_validation(tmp_path, monkeypatch, capsys):
-    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.delenv("DREAMING_API_KEY", raising=False)
     mem = tmp_path / "mem"
     mem.mkdir()
     (mem / "a.md").write_text("token=XYZ-SECRET\n", encoding="utf-8")
@@ -578,7 +578,7 @@ def test_retention_pruning_removes_old_versions_and_orphan_blobs(tmp_path):
         with pytest.raises(ConfigError) as info:
             resolve_config(
                 cli={"version_retention_days": bad},
-                environ={"DEEPSEEK_API_KEY": TEST_API_KEY},
+                environ={"DREAMING_API_KEY": TEST_API_KEY},
                 dotenv={},
                 project_root=tmp_path,
             )
@@ -586,7 +586,7 @@ def test_retention_pruning_removes_old_versions_and_orphan_blobs(tmp_path):
 
 
 def test_versions_cli_offline_list_show_diff_errors(tmp_path, monkeypatch, capsys):
-    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.delenv("DREAMING_API_KEY", raising=False)
     mem = tmp_path / "mem"
     mem.mkdir()
     (mem / "_index.md").write_text("# Index\n", encoding="utf-8")
@@ -810,7 +810,7 @@ def test_retention_checkpoint_preserves_state_for_show_diff_restore(tmp_path, mo
     (mem / "a.md").write_text("wrong\n", encoding="utf-8")
     (mem / "b.md").unlink()
     (mem / "extra.md").write_text("extra\n", encoding="utf-8")
-    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.delenv("DREAMING_API_KEY", raising=False)
     code = cli.main(
         [
             "versions",

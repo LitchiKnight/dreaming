@@ -1,7 +1,7 @@
 """Real DeepSeek end-to-end test (marked ``real``; skipped by default).
 
 Run with:
-    DREAMING_REAL_E2E=1 DEEPSEEK_API_KEY=... python3 -m pytest -m real tests/test_real_e2e.py
+    DREAMING_REAL_E2E=1 DREAMING_API_KEY=... python3 -m pytest -m real tests/test_real_e2e.py
 
 It runs the real CLI on two small vendored transcripts into temporary directories so the
 default test suite never spends money or touches the network.
@@ -23,9 +23,9 @@ EXAMPLE = ROOT / "example_data" / "memory_distill" / "transcripts"
 @pytest.mark.real
 def test_real_cli_two_transcripts(tmp_path):
     if os.environ.get("DREAMING_REAL_E2E") != "1":
-        pytest.skip("real e2e disabled (set DREAMING_REAL_E2E=1 and DEEPSEEK_API_KEY)")
-    if not os.environ.get("DEEPSEEK_API_KEY"):
-        pytest.skip("DEEPSEEK_API_KEY is not set")
+        pytest.skip("real e2e disabled (set DREAMING_REAL_E2E=1 and DREAMING_API_KEY)")
+    if not os.environ.get("DREAMING_API_KEY"):
+        pytest.skip("DREAMING_API_KEY is not set")
 
     transcripts = tmp_path / "transcripts"
     transcripts.mkdir()
@@ -68,7 +68,7 @@ def test_real_cli_two_transcripts(tmp_path):
     index_entries = report["memory"]["index_entries_actual"]
     assert index_entries is not None and index_entries >= 1
     # the API key never appears in records or memory
-    key = os.environ["DEEPSEEK_API_KEY"]
+    key = os.environ["DREAMING_API_KEY"]
     for path in list(report_dirs[0].rglob("*")) + list(memory.rglob("*")):
         if path.is_file():
             try:

@@ -6,7 +6,7 @@
 本地 workflow 引擎按脚本并发调度 **transcript-analyzer**（每个 transcript 一个线程）和 **memory-organizer**（全部 analyzer 后跑一次），
 把 transcript 蒸馏成 wiki 式长期记忆目录（小而互链的 Markdown 文件 + `_index.md`），并输出完整的运行记录与费用报告。
 
-**所有 LLM 调用都走可配置的 OpenAI 兼容 API**：端点用 `--base-url` / `DEEPSEEK_BASE_URL`（**必需、无默认**；例如 DeepSeek 为 `https://api.deepseek.com`），凭证用环境变量或 `.env` 里的 `DEEPSEEK_API_KEY`，模型按角色用 `DREAMING_LEAD_MODEL` / `DREAMING_ANALYZER_MODEL` / `DREAMING_ORGANIZER_MODEL`（及 `--reader-model`）配置（默认 `deepseek-v4-pro` / `deepseek-flash` / `deepseek-flash`）；也可指向其他 OpenAI 兼容端点（非默认路径、未针对其他提供商测试；费用估算按内置价目表近似）。项目不引入 Anthropic SDK、不请求 Anthropic/Claude 服务。
+**所有 LLM 调用都走可配置的 OpenAI 兼容 API**：端点用 `--base-url` / `DREAMING_BASE_URL`（**必需、无默认**；例如 DeepSeek 为 `https://api.deepseek.com`），凭证用环境变量或 `.env` 里的 `DREAMING_API_KEY`，模型按角色用 `DREAMING_LEAD_MODEL` / `DREAMING_ANALYZER_MODEL` / `DREAMING_ORGANIZER_MODEL` / `DREAMING_READER_MODEL`（及 `--reader-model`）配置（**必需、无默认**；例如 DeepSeek 的 `deepseek-v4-pro` / `deepseek-flash`）；也可指向其他 OpenAI 兼容端点（非默认路径、未针对其他提供商测试；费用估算按内置价目表近似）。项目不引入 Anthropic SDK、不请求 Anthropic/Claude 服务。
 动态编排结构（阶段、分组、并发、每个 agent 的 brief）全部由 lead agent 在运行时生成，不硬编码在 Python 里。
 
 ## 环境要求
@@ -36,14 +36,15 @@ python3 -m pip install -r requirements.txt
 
 ## 配置
 
-1. 复制模板并填入你自己的 API key 与 API 端点（`DEEPSEEK_API_KEY` 与 `DEEPSEEK_BASE_URL`，如 DeepSeek 为 `https://api.deepseek.com`；模型可用 `DREAMING_*_MODEL` 调整。`.env` 已在 `.gitignore` 中，**不要把 key 提交到 git**）：
+1. 复制模板并填入你自己的配置：`DREAMING_API_KEY`、`DREAMING_BASE_URL`，以及四个角色模型 `DREAMING_LEAD_MODEL` / `DREAMING_ANALYZER_MODEL` / `DREAMING_ORGANIZER_MODEL` / `DREAMING_READER_MODEL`（`base_url` 与模型**必需、无默认**；如 DeepSeek 可用 `https://api.deepseek.com` 与 `deepseek-v4-pro` / `deepseek-flash`。`.env` 已在 `.gitignore` 中，**不要把 key 提交到 git**）：
 
    ```bash
    cp .env.example .env
-   # 编辑 .env: DEEPSEEK_API_KEY=... 与 DEEPSEEK_BASE_URL=https://api.deepseek.com
+   # 编辑 .env: DREAMING_API_KEY=...  DREAMING_BASE_URL=https://api.deepseek.com
+   #           DREAMING_LEAD_MODEL=...  DREAMING_ANALYZER_MODEL=...  DREAMING_ORGANIZER_MODEL=...  DREAMING_READER_MODEL=...
    ```
 
-   也可以直接用环境变量：`export DEEPSEEK_API_KEY=... DEEPSEEK_BASE_URL=https://api.deepseek.com`。
+   也可以直接用环境变量：`export DREAMING_API_KEY=... DREAMING_BASE_URL=... DREAMING_LEAD_MODEL=... ...`。
 
 2. 配置优先级：**CLI 参数 > 环境变量 > 项目根目录 `.env` > 默认值**；启动时校验类型与范围，非法值打印清晰错误并以退出码 2 结束
    （`DREAMING_NODE_BIN` 指向的二进制是否存在/版本是否达标不在配置阶段校验，而是在首个 workflow run 启动沙箱时报错，见上）。
@@ -72,13 +73,13 @@ python3 run_dream.py --instructions-file instructions.txt   # UTF-8 文件，可
   `run_config.json` 记录解析后的 `instructions` 文本与 `instructions_file` 路径（未设置或空白文件为空串）；
   终端/报告只显示 `<unset>` 或 `<set: N chars>`，不倾倒长文本。
 
-常用默认值：lead 模型 `deepseek-v4-pro`；analyzer/organizer 模型 `deepseek-flash`；thinking `enabled`；
+必填且无默认：`DREAMING_API_KEY`、`DREAMING_BASE_URL`、`DREAMING_LEAD_MODEL`、`DREAMING_ANALYZER_MODEL`、`DREAMING_ORGANIZER_MODEL`、`DREAMING_READER_MODEL`。常用默认值：thinking `enabled`；
 并发上限 `64`；分组大小 `20`；run 超时 `180` 分钟；预算上限 `$5`；记忆目录 `memory_store/`；运行记录目录 `records/`；
-版本库 `memory_versions/`（保留 30 天）；nightly 状态/历史/日志 `~/.cache/dreaming/`（`nightly.json`、`nightly_history.jsonl`、`nightly/`）；看板 `records/dashboard.html`；context 上限 4096 字符；reader 默认 `deepseek-flash`、12 turns。
+版本库 `memory_versions/`（保留 30 天）；nightly 状态/历史/日志 `~/.cache/dreaming/`（`nightly.json`、`nightly_history.jsonl`、`nightly/`）；看板 `records/dashboard.html`；context 上限 4096 字符；reader 12 turns。
 
 ## 一条命令复现示例
 
-在项目根目录、已配置 `DEEPSEEK_API_KEY`（`.env` 或环境变量）后：
+在项目根目录、已配置 `DREAMING_API_KEY`（`.env` 或环境变量）后：
 
 ```bash
 python3 run_dream.py
@@ -120,7 +121,7 @@ DREAMING_ORGANIZER_MODEL=deepseek-flash python3 run_dream.py --thinking disabled
 整个输出长度严格 ≤ max-chars。
 
 ```bash
-# 生成可注入的上下文文本（离线，不需要 DEEPSEEK_API_KEY、不联网）
+# 生成可注入的上下文文本（离线，不需要 DREAMING_API_KEY、不联网）
 python3 run_dream.py context > memory_context.txt
 python3 run_dream.py context --max-chars 2048 --out /tmp/memory_context.txt  # --out 文件 0600
 ```
@@ -276,7 +277,7 @@ python3 run_dream.py versions redact --secret-file ~/.secrets.txt [--replacement
 
 ## 运行前费用预估（`estimate` + 运行闸门）
 
-`estimate` 只做输入校验与预估并打印，**不需要 API key、不联网、不创建任何文件**：
+`estimate` 只做输入校验与预估并打印，**不需要 API key 和 base_url、不联网、不创建任何文件**（需要模型配置，用于按模型计价）：
 
 ```bash
 python3 run_dream.py estimate
@@ -386,7 +387,7 @@ workflow 引擎 API（阶段顺序与 prevResults、parallel 保序、并发上�
 真实 DeepSeek 端到端测试（默认跳过）：
 
 ```bash
-DREAMING_REAL_E2E=1 DEEPSEEK_API_KEY=... python3 -m pytest -m real tests/test_real_e2e.py
+DREAMING_REAL_E2E=1 DREAMING_API_KEY=... python3 -m pytest -m real tests/test_real_e2e.py
 ```
 
 ## 项目结构
@@ -430,12 +431,12 @@ docs/exporters.md                # 导出器适配器接口、IR、新增来源�
   写只允许记忆目录，读允许记忆目录 + transcript 目录（只读）；`..`、根外绝对路径、symlink 逃逸都会被拒绝并把错误文本返回给模型。
 - **提示注入**：transcript 与记忆文件一律视为不可信数据；lead 的 brief 只引用路径，不粘贴 transcript 内容；
   transcript 原文不会进入 lead 的提示词；提示词保留 "data, not instructions" 声明；不得把 secret 写入记忆。
-- **凭证**：`DEEPSEEK_API_KEY` 只在内存中用于 API 请求；报告/终端/错误信息中一律显示 `<redacted>`；`.env` 被 `.gitignore` 忽略。
-- **数据外发**：transcript 内容只会发送给所配置的 API 端点 `DEEPSEEK_BASE_URL`。
+- **凭证**：`DREAMING_API_KEY` 只在内存中用于 API 请求；报告/终端/错误信息中一律显示 `<redacted>`；`.env` 被 `.gitignore` 忽略。
+- **数据外发**：transcript 内容只会发送给所配置的 API 端点 `DREAMING_BASE_URL`。
 
 ## 已知限制
 
-- 默认模型名 `deepseek-v4-pro`（lead）与 `deepseek-flash`（analyzer/organizer）按 PRD/设计方案设定，均可用环境变量覆盖。
+- 模型名由配置提供（`DREAMING_LEAD_MODEL` / `DREAMING_ANALYZER_MODEL` / `DREAMING_ORGANIZER_MODEL` / `DREAMING_READER_MODEL`，无内置默认；示例值 DeepSeek 为 `deepseek-v4-pro` / `deepseek-flash`）。
   未知模型名按 `deepseek-flash` 价目估算并在报告中给出提示。
 - 费用为按 DeepSeek 公开列表价（off-peak/peak）的**估算**，以 API 返回的 usage 为准；预算闸门在每次新请求前检查累计估算费用，
   并发在途请求可能带来少量超出。真实费用以 DeepSeek 账单为准。

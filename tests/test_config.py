@@ -13,7 +13,7 @@ from dreaming.config import (
     redact_secret,
     resolve_config,
 )
-from helpers import TEST_API_KEY, make_config
+from helpers import TEST_API_KEY, TEST_MODEL_ENV, make_config
 
 DOCS = PROJECT_ROOT / "docs" / "configuration.md"
 ENV_EXAMPLE = PROJECT_ROOT / ".env.example"
@@ -24,7 +24,7 @@ def _resolve(tmp_path, cli=None, environ=None, dotenv=None):
         cli=cli or {},
         environ=environ
         if environ is not None
-        else {"DEEPSEEK_API_KEY": TEST_API_KEY, "DEEPSEEK_BASE_URL": "https://api.example.com"},
+        else {"DREAMING_API_KEY": TEST_API_KEY, "DREAMING_BASE_URL": "https://api.example.com", **TEST_MODEL_ENV},
         dotenv=dotenv or {},
         project_root=tmp_path,
     )
@@ -33,7 +33,7 @@ def _resolve(tmp_path, cli=None, environ=None, dotenv=None):
 def test_defaults(tmp_path):
     cfg = _resolve(
         tmp_path,
-        environ={"DEEPSEEK_API_KEY": TEST_API_KEY, "DEEPSEEK_BASE_URL": "https://api.example.com"},
+        environ={"DREAMING_API_KEY": TEST_API_KEY, "DREAMING_BASE_URL": "https://api.example.com", **TEST_MODEL_ENV},
     )
     assert cfg.base_url == "https://api.example.com"
     assert cfg.transcripts == (tmp_path / "example_data/memory_distill/transcripts").resolve()
@@ -57,22 +57,24 @@ def test_defaults(tmp_path):
     assert all(
         source == "default"
         for key, source in cfg.sources.items()
-        if key not in ("api_key", "base_url")
+        if key not in ("api_key", "base_url", "lead_model", "analyzer_model", "organizer_model", "reader_model")
     )
     assert cfg.sources["api_key"] == "env"
     assert cfg.sources["base_url"] == "env"
+    for model_key in ("lead_model", "analyzer_model", "organizer_model", "reader_model"):
+        assert cfg.sources[model_key] == "env"
 
 
 def test_base_url_is_required_with_no_default(tmp_path):
     with pytest.raises(ConfigError) as info:
-        _resolve(tmp_path, environ={"DEEPSEEK_API_KEY": TEST_API_KEY})
+        _resolve(tmp_path, environ={"DREAMING_API_KEY": TEST_API_KEY})
     text = "\n".join(info.value.errors)
-    assert "base_url" in text and "--base-url" in text and "DEEPSEEK_BASE_URL" in text
+    assert "base_url" in text and "--base-url" in text and "DREAMING_BASE_URL" in text
 
     # Offline commands (require_api_key=False) do not need a base_url.
     cfg = resolve_config(
         cli={},
-        environ={"DEEPSEEK_API_KEY": TEST_API_KEY},
+        environ={"DREAMING_API_KEY": TEST_API_KEY},
         dotenv={},
         project_root=tmp_path,
         require_api_key=False,
@@ -80,14 +82,29 @@ def test_base_url_is_required_with_no_default(tmp_path):
     assert cfg.base_url is None
     assert cfg.sources["base_url"] == "default"
     assert cfg.display_dict()["base_url"] == "<unset>"
+    assert cfg.display_dict()["lead_model"] == "<unset>"
+    assert cfg.lead_model is None and cfg.sources["lead_model"] == "default"
+
+
+def test_models_are_required_with_no_default(tmp_path):
+    with pytest.raises(ConfigError) as info:
+        _resolve(
+            tmp_path,
+            environ={"DREAMING_API_KEY": TEST_API_KEY, "DREAMING_BASE_URL": "https://api.deepseek.com"},
+        )
+    joined = "\n".join(info.value.errors)
+    for env_name in ("DREAMING_LEAD_MODEL", "DREAMING_ANALYZER_MODEL", "DREAMING_ORGANIZER_MODEL", "DREAMING_READER_MODEL"):
+        assert env_name in joined
+    assert len(info.value.errors) == 4
 
 
 def test_precedence_cli_env_dotenv_default(tmp_path):
     environ = {
-        "DEEPSEEK_API_KEY": TEST_API_KEY,
-        "DEEPSEEK_BASE_URL": "https://api.deepseek.com",
+        "DREAMING_API_KEY": TEST_API_KEY,
+        "DREAMING_BASE_URL": "https://api.deepseek.com",
         "DREAMING_GROUP_SIZE": "9",
         "DREAMING_MAX_CONCURRENCY": "12",
+        **TEST_MODEL_ENV,
     }
     dotenv = {"DREAMING_GROUP_SIZE": "5", "DREAMING_MAX_CONCURRENCY": "4", "DREAMING_THINKING": "disabled"}
     cfg = _resolve(tmp_path, cli={"group_size": "3"}, environ=environ, dotenv=dotenv)
@@ -110,7 +127,7 @@ def test_paths_resolve_against_project_root(tmp_path):
 def test_dotenv_parser():
     text = """
 # comment
-DEEPSEEK_API_KEY=abc123
+DREAMING_API_KEY=abc123
 export DREAMING_GROUP_SIZE=5
 DREAMING_LEAD_MODEL="deepseek-flash"  # trailing
 DREAMING_ANALYZER_MODEL='deepseek-flash'
@@ -119,7 +136,7 @@ UNQUOTED_HASH=val # comment
 EMPTY=
 """
     parsed = parse_dotenv_text(text)
-    assert parsed["DEEPSEEK_API_KEY"] == "abc123"
+    assert parsed["DREAMING_API_KEY"] == "abc123"
     assert parsed["DREAMING_GROUP_SIZE"] == "5"
     assert parsed["DREAMING_LEAD_MODEL"] == "deepseek-flash"
     assert parsed["DREAMING_ANALYZER_MODEL"] == "deepseek-flash"
@@ -131,8 +148,8 @@ EMPTY=
 @pytest.mark.parametrize(
     "cli, environ, needle",
     [
-        ({}, {}, "DEEPSEEK_API_KEY"),
-        ({}, {"DEEPSEEK_API_KEY": "   "}, "DEEPSEEK_API_KEY"),
+        ({}, {}, "DREAMING_API_KEY"),
+        ({}, {"DREAMING_API_KEY": "   "}, "DREAMING_API_KEY"),
         ({"base_url": "ftp://api.deepseek.com"}, None, "base_url"),
         ({"max_concurrency": "0"}, None, "--max-concurrency"),
         ({"max_concurrency": "65"}, None, "1–64"),
@@ -153,7 +170,7 @@ EMPTY=
 )
 def test_invalid_values_fail_with_clear_errors(tmp_path, cli, environ, needle):
     env = (
-        {"DEEPSEEK_API_KEY": TEST_API_KEY, "DEEPSEEK_BASE_URL": "https://api.deepseek.com"}
+        {"DREAMING_API_KEY": TEST_API_KEY, "DREAMING_BASE_URL": "https://api.deepseek.com", **TEST_MODEL_ENV}
         if environ is None
         else environ
     )
@@ -167,11 +184,13 @@ def test_multiple_errors_are_collected(tmp_path):
     with pytest.raises(ConfigError) as info:
         _resolve(tmp_path, cli={"max_concurrency": "999", "thinking": "x"}, environ={})
     joined = "\n".join(info.value.errors)
-    assert "DEEPSEEK_API_KEY" in joined
+    assert "DREAMING_API_KEY" in joined
     assert "base_url" in joined
     assert "--max-concurrency" in joined
     assert "DREAMING_THINKING" in joined
-    assert len(info.value.errors) == 4
+    for env_name in ("DREAMING_LEAD_MODEL", "DREAMING_ANALYZER_MODEL", "DREAMING_ORGANIZER_MODEL", "DREAMING_READER_MODEL"):
+        assert env_name in joined
+    assert len(info.value.errors) == 8
 
 
 def test_empty_env_model_name_is_rejected(tmp_path):
@@ -179,8 +198,8 @@ def test_empty_env_model_name_is_rejected(tmp_path):
         _resolve(
             tmp_path,
             environ={
-                "DEEPSEEK_API_KEY": TEST_API_KEY,
-                "DEEPSEEK_BASE_URL": "https://api.deepseek.com",
+                "DREAMING_API_KEY": TEST_API_KEY,
+                "DREAMING_BASE_URL": "https://api.deepseek.com",
                 "DREAMING_LEAD_MODEL": "  ",
             },
         )
@@ -244,9 +263,9 @@ def test_env_example_lists_every_env_var_without_real_key():
     text = ENV_EXAMPLE.read_text(encoding="utf-8")
     for spec in CONFIG_SPECS:
         assert re.search(rf"^#?\s*{re.escape(spec.env)}=", text, flags=re.MULTILINE), spec.env
-    assert re.search(r"^DEEPSEEK_API_KEY=\s*$", text, flags=re.MULTILINE)
+    assert re.search(r"^DREAMING_API_KEY=\s*$", text, flags=re.MULTILINE)
     assert not re.search(r"sk-[A-Za-z0-9]{16,}", text)
-    assert "DEEPSEEK_API_KEY" in text
+    assert "DREAMING_API_KEY" in text
 
 
 def test_gitignore_hides_env_and_run_outputs():
@@ -328,7 +347,7 @@ def test_subcommand_parsers_expose_their_flags_and_aliases():
 
 
 def test_offline_commands_do_not_require_api_key(tmp_path, monkeypatch, capsys):
-    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.delenv("DREAMING_API_KEY", raising=False)
     monkeypatch.setattr("dreaming.config.load_dotenv", lambda path: {})
     monkeypatch.delenv("DREAMING_TRANSCRIPTS", raising=False)
     mem = tmp_path / "memory"
@@ -337,6 +356,8 @@ def test_offline_commands_do_not_require_api_key(tmp_path, monkeypatch, capsys):
     transcripts = tmp_path / "transcripts"
     transcripts.mkdir()
     (transcripts / "01-a.txt").write_text("USER:\nhello\n", encoding="utf-8")
+    for env_name, model_name in TEST_MODEL_ENV.items():
+        monkeypatch.setenv(env_name, model_name)
 
     code = cli.main(["context", "--memory-dir", str(mem)])
     assert code == 0 and "[[topic]]" in capsys.readouterr().out
@@ -369,7 +390,7 @@ def test_offline_commands_do_not_require_api_key(tmp_path, monkeypatch, capsys):
 
 
 def test_key_requiring_commands_exit_2_without_api_key(tmp_path, monkeypatch, capsys):
-    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.delenv("DREAMING_API_KEY", raising=False)
     # Ignore any real project .env so the test never loads a live key.
     monkeypatch.setattr("dreaming.config.load_dotenv", lambda path: {})
     transcripts = tmp_path / "transcripts"
@@ -380,9 +401,9 @@ def test_key_requiring_commands_exit_2_without_api_key(tmp_path, monkeypatch, ca
     (mem / "_index.md").write_text("# Index\n", encoding="utf-8")
 
     assert cli.main(["run", "--transcripts", str(transcripts), "--memory-dir", str(tmp_path / "m")]) == 2
-    assert "DEEPSEEK_API_KEY" in capsys.readouterr().err
+    assert "DREAMING_API_KEY" in capsys.readouterr().err
     assert cli.main(["reader", "--question", "hi", "--memory-dir", str(mem)]) == 2
-    assert "DEEPSEEK_API_KEY" in capsys.readouterr().err
+    assert "DREAMING_API_KEY" in capsys.readouterr().err
     assert cli.main(["nightly", "--transcripts", str(transcripts),
                      "--nightly-state-file", str(tmp_path / "state.json"),
                      "--nightly-log-dir", str(tmp_path / "logs"),
@@ -391,7 +412,7 @@ def test_key_requiring_commands_exit_2_without_api_key(tmp_path, monkeypatch, ca
                      "--memory-dir", str(tmp_path / "m2"),
                      "--records-dir", str(tmp_path / "r2"),
                      "--versions-dir", str(tmp_path / "v2")]) == 2
-    assert "DEEPSEEK_API_KEY" in capsys.readouterr().err
+    assert "DREAMING_API_KEY" in capsys.readouterr().err
     assert not (tmp_path / "state.json").exists()
     assert not (tmp_path / "logs").exists()
     assert not (tmp_path / "history.jsonl").exists()
@@ -402,19 +423,19 @@ def test_key_requiring_commands_exit_2_without_api_key(tmp_path, monkeypatch, ca
 
 
 def test_cli_missing_key_exits_2_without_creating_outputs(tmp_path, monkeypatch, capsys):
-    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.delenv("DREAMING_API_KEY", raising=False)
     monkeypatch.setattr("dreaming.config.load_dotenv", lambda path: {})
     monkeypatch.chdir(tmp_path)
     code = cli.main(["--transcripts", str(tmp_path / "t"), "--memory-dir", str(tmp_path / "m")])
     assert code == 2
     err = capsys.readouterr().err
-    assert "DEEPSEEK_API_KEY" in err
+    assert "DREAMING_API_KEY" in err
     assert "Configuration error" in err
     assert not (tmp_path / "m").exists()
 
 
 def test_cli_invalid_value_exits_2(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("DEEPSEEK_API_KEY", TEST_API_KEY)
+    monkeypatch.setenv("DREAMING_API_KEY", TEST_API_KEY)
     code = cli.main(["--max-concurrency", "100"])
     assert code == 2
     err = capsys.readouterr().err
@@ -424,7 +445,9 @@ def test_cli_invalid_value_exits_2(tmp_path, monkeypatch, capsys):
 
 def test_actual_dotenv_file_is_loaded_and_env_wins(tmp_path):
     (tmp_path / ".env").write_text(
-        "DEEPSEEK_API_KEY=from-dotenv-file\nDEEPSEEK_BASE_URL=https://api.example.com\n"
+        "DREAMING_API_KEY=from-dotenv-file\nDREAMING_BASE_URL=https://api.example.com\n"
+        "DREAMING_LEAD_MODEL=dotenv-lead\nDREAMING_ANALYZER_MODEL=dotenv-an\n"
+        "DREAMING_ORGANIZER_MODEL=dotenv-org\nDREAMING_READER_MODEL=dotenv-read\n"
         "DREAMING_GROUP_SIZE=7\nDREAMING_THINKING=disabled\n",
         encoding="utf-8",
     )
@@ -432,6 +455,8 @@ def test_actual_dotenv_file_is_loaded_and_env_wins(tmp_path):
     assert cfg.api_key == "from-dotenv-file"
     assert cfg.sources["api_key"] == "dotenv"
     assert cfg.base_url == "https://api.example.com" and cfg.sources["base_url"] == "dotenv"
+    assert cfg.lead_model == "dotenv-lead" and cfg.sources["lead_model"] == "dotenv"
+    assert cfg.reader_model == "dotenv-read" and cfg.sources["reader_model"] == "dotenv"
     assert cfg.group_size == 9 and cfg.sources["group_size"] == "env"
     assert cfg.thinking == "disabled" and cfg.sources["thinking"] == "dotenv"
     cfg2 = resolve_config(cli={"thinking": "enabled"}, environ={}, dotenv=None, project_root=tmp_path)
@@ -464,8 +489,9 @@ def test_node_bin_is_resolved_from_unified_config(tmp_path):
     cfg_env = _resolve(
         tmp_path,
         environ={
-            "DEEPSEEK_API_KEY": TEST_API_KEY,
-            "DEEPSEEK_BASE_URL": "https://api.deepseek.com",
+            **TEST_MODEL_ENV,
+            "DREAMING_API_KEY": TEST_API_KEY,
+            "DREAMING_BASE_URL": "https://api.deepseek.com",
             "DREAMING_NODE_BIN": "/custom/bin/node",
         },
     )
@@ -475,7 +501,7 @@ def test_node_bin_is_resolved_from_unified_config(tmp_path):
 
     cfg_dotenv = _resolve(
         tmp_path,
-        environ={"DEEPSEEK_API_KEY": TEST_API_KEY, "DEEPSEEK_BASE_URL": "https://api.deepseek.com"},
+        environ={"DREAMING_API_KEY": TEST_API_KEY, "DREAMING_BASE_URL": "https://api.deepseek.com", **TEST_MODEL_ENV},
         dotenv={"DREAMING_NODE_BIN": "/from/dotenv/node"},
     )
     assert cfg_dotenv.node_bin == "/from/dotenv/node"
@@ -484,8 +510,9 @@ def test_node_bin_is_resolved_from_unified_config(tmp_path):
     cfg_mix = _resolve(
         tmp_path,
         environ={
-            "DEEPSEEK_API_KEY": TEST_API_KEY,
-            "DEEPSEEK_BASE_URL": "https://api.deepseek.com",
+            **TEST_MODEL_ENV,
+            "DREAMING_API_KEY": TEST_API_KEY,
+            "DREAMING_BASE_URL": "https://api.deepseek.com",
             "DREAMING_NODE_BIN": "/env/node",
         },
         dotenv={"DREAMING_NODE_BIN": "/dotenv/node"},
@@ -496,8 +523,9 @@ def test_node_bin_is_resolved_from_unified_config(tmp_path):
     cfg_blank = _resolve(
         tmp_path,
         environ={
-            "DEEPSEEK_API_KEY": TEST_API_KEY,
-            "DEEPSEEK_BASE_URL": "https://api.deepseek.com",
+            **TEST_MODEL_ENV,
+            "DREAMING_API_KEY": TEST_API_KEY,
+            "DREAMING_BASE_URL": "https://api.deepseek.com",
             "DREAMING_NODE_BIN": "   ",
         },
     )
@@ -507,7 +535,9 @@ def test_node_bin_is_resolved_from_unified_config(tmp_path):
 
 def test_node_bin_from_actual_dotenv_file(tmp_path):
     (tmp_path / ".env").write_text(
-        "DEEPSEEK_API_KEY=from-dotenv-file\nDEEPSEEK_BASE_URL=https://api.deepseek.com\n"
+        "DREAMING_API_KEY=from-dotenv-file\nDREAMING_BASE_URL=https://api.deepseek.com\n"
+        "DREAMING_LEAD_MODEL=deepseek-v4-pro\nDREAMING_ANALYZER_MODEL=deepseek-flash\n"
+        "DREAMING_ORGANIZER_MODEL=deepseek-flash\nDREAMING_READER_MODEL=deepseek-flash\n"
         "DREAMING_NODE_BIN=/opt/homebrew/bin/node\n",
         encoding="utf-8",
     )

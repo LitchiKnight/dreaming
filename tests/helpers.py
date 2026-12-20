@@ -14,6 +14,12 @@ from dreaming.config import Config, resolve_config
 from dreaming.llm import ChatResult, UsageLedger
 
 TEST_API_KEY = "sk-test-secret-value-DO-NOT-LEAK"
+TEST_MODEL_ENV = {
+    "DREAMING_LEAD_MODEL": "deepseek-v4-pro",
+    "DREAMING_ANALYZER_MODEL": "deepseek-flash",
+    "DREAMING_ORGANIZER_MODEL": "deepseek-flash",
+    "DREAMING_READER_MODEL": "deepseek-flash",
+}
 
 
 def make_config(tmp_path: Path, **overrides: Any) -> Config:
@@ -36,7 +42,7 @@ def make_config(tmp_path: Path, **overrides: Any) -> Config:
         cli[key] = None if value is None else str(value)
     return resolve_config(
         cli=cli,
-        environ={"DEEPSEEK_API_KEY": TEST_API_KEY},
+        environ={"DREAMING_API_KEY": TEST_API_KEY, **TEST_MODEL_ENV},
         dotenv={},
         project_root=tmp_path,
     )

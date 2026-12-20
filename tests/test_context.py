@@ -9,7 +9,7 @@ from dreaming.config import resolve_config
 from dreaming.context import HEADER_TEMPLATE, ContextError, build_context, run_context
 from dreaming.filedb import INDEX_ENTRY_RE
 
-from helpers import TEST_API_KEY
+from helpers import TEST_API_KEY, TEST_MODEL_ENV
 
 
 def make_memory(tmp_path, index_text="# Index\n\n## Topics\n[[alpha]] — first topic\n[[beta]] — second topic\n"):
@@ -109,14 +109,14 @@ def test_build_context_errors_for_missing_and_empty(tmp_path):
 def _cfg(tmp_path, mem):
     return resolve_config(
         cli={"memory_dir": str(mem)},
-        environ={"DEEPSEEK_API_KEY": TEST_API_KEY, "DEEPSEEK_BASE_URL": "https://api.deepseek.com"},
+        environ={"DREAMING_API_KEY": TEST_API_KEY, "DREAMING_BASE_URL": "https://api.deepseek.com", **TEST_MODEL_ENV},
         dotenv={},
         project_root=tmp_path,
     )
 
 
 def test_context_cli_errors_exit_3_with_no_partial_stdout(tmp_path, monkeypatch, capsys):
-    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.delenv("DREAMING_API_KEY", raising=False)
     missing = tmp_path / "missing"
     code = cli.main(["context", "--memory-dir", str(missing)])
     assert code == 3
@@ -141,7 +141,7 @@ def test_context_cli_errors_exit_3_with_no_partial_stdout(tmp_path, monkeypatch,
 
 
 def test_context_cli_stdout_out_file_mode_and_offline(tmp_path, monkeypatch, capsys):
-    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.delenv("DREAMING_API_KEY", raising=False)
     mem = make_memory(tmp_path)
     out_file = tmp_path / "nested" / "context.txt"
     code = cli.main(["context", "--memory-dir", str(mem), "--max-chars", "512", "--out", str(out_file)])

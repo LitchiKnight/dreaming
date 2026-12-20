@@ -400,7 +400,7 @@ def test_fake_adapter_registers_and_renders_without_core_changes(tmp_path, monke
 
 
 def test_export_cli_errors_and_offline(tmp_path, monkeypatch, capsys):
-    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.delenv("DREAMING_API_KEY", raising=False)
     out_dir = tmp_path / "out"
     code = cli.main(["export", "--from", "unknown-source", "--source", str(FIXTURE), "--out", str(out_dir)])
     assert code == 2

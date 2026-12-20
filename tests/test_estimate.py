@@ -25,7 +25,7 @@ from dreaming.orchestrator import (
 from dreaming.pricing import PRICES
 from dreaming.llm import UsageLedger
 
-from helpers import TEST_API_KEY, ScriptedLLM, make_config
+from helpers import TEST_API_KEY, TEST_MODEL_ENV, ScriptedLLM, make_config
 from test_orchestrator import (
     MemoryRunner,
     build_script,
@@ -139,8 +139,9 @@ def test_estimate_budget_flag_and_unknown_model_note(tmp_path):
         cfg2 = resolve_config(
             cli={"budget_usd": "5"},
             environ={
-                "DEEPSEEK_API_KEY": TEST_API_KEY,
-                "DEEPSEEK_BASE_URL": "https://api.deepseek.com",
+                **TEST_MODEL_ENV,
+                "DREAMING_API_KEY": TEST_API_KEY,
+                "DREAMING_BASE_URL": "https://api.deepseek.com",
                 "DREAMING_LEAD_MODEL": "mystery-model",
             },
             dotenv={},
@@ -188,7 +189,7 @@ def resolve_config_for_example(tmp_path):
 
     return resolve_config(
         cli={"budget_usd": "5"},
-        environ={"DEEPSEEK_API_KEY": TEST_API_KEY, "DEEPSEEK_BASE_URL": "https://api.deepseek.com"},
+        environ={"DREAMING_API_KEY": TEST_API_KEY, "DREAMING_BASE_URL": "https://api.deepseek.com", **TEST_MODEL_ENV},
         dotenv={},
         project_root=tmp_path,
     )
@@ -240,7 +241,9 @@ def test_raise_budget_after_gate_runs_and_reports_estimate(tmp_path):
 
 
 def test_estimate_subcommand_offline_no_side_effects(tmp_path, monkeypatch, capsys):
-    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.delenv("DREAMING_API_KEY", raising=False)
+    for env_name, model_name in TEST_MODEL_ENV.items():
+        monkeypatch.setenv(env_name, model_name)
     transcripts = tmp_path / "transcripts"
     transcripts.mkdir()
     (transcripts / "01-a.txt").write_text("USER:\nhello\n", encoding="utf-8")

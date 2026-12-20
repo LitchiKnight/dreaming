@@ -23,7 +23,7 @@ from dreaming.orchestrator import (
     reconcile,
     as_count,
 )
-from helpers import TEST_API_KEY, ScriptedLLM, chat_result, make_config
+from helpers import TEST_API_KEY, TEST_MODEL_ENV, ScriptedLLM, chat_result, make_config
 
 
 def write_transcripts(tmp_path, names=None):
@@ -1130,8 +1130,9 @@ def test_configured_node_bin_from_env_is_used_by_orchestrator(tmp_path):
             "budget_usd": "5",
         },
         environ={
-            "DEEPSEEK_API_KEY": TEST_API_KEY,
-            "DEEPSEEK_BASE_URL": "https://api.deepseek.com",
+            **TEST_MODEL_ENV,
+            "DREAMING_API_KEY": TEST_API_KEY,
+            "DREAMING_BASE_URL": "https://api.deepseek.com",
             "DREAMING_NODE_BIN": str(wrapper),
         },
         dotenv={},

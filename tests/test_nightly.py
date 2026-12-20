@@ -380,7 +380,7 @@ def test_dry_run_reads_only_and_corrupt_state_exits_2(tmp_path, monkeypatch, cap
     assert err.getvalue() == ""
 
     # dry-run over the CLI needs no key and writes nothing
-    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.delenv("DREAMING_API_KEY", raising=False)
     code = cli.main(
         [
             "nightly",
@@ -439,8 +439,15 @@ def test_dry_run_reads_only_and_corrupt_state_exits_2(tmp_path, monkeypatch, cap
     assert code4 == 2
 
     # corrupt state via CLI exits 2 and writes no records/memory
-    monkeypatch.setenv("DEEPSEEK_API_KEY", TEST_API_KEY)
-    monkeypatch.setenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
+    monkeypatch.setenv("DREAMING_API_KEY", TEST_API_KEY)
+    monkeypatch.setenv("DREAMING_BASE_URL", "https://api.deepseek.com")
+    for env_name, model_name in {
+        "DREAMING_LEAD_MODEL": "deepseek-v4-pro",
+        "DREAMING_ANALYZER_MODEL": "deepseek-flash",
+        "DREAMING_ORGANIZER_MODEL": "deepseek-flash",
+        "DREAMING_READER_MODEL": "deepseek-flash",
+    }.items():
+        monkeypatch.setenv(env_name, model_name)
     code5 = cli.main(
         [
             "nightly",
@@ -469,7 +476,7 @@ def test_dry_run_reads_only_and_corrupt_state_exits_2(tmp_path, monkeypatch, cap
 
 
 def test_missing_key_exits_2_for_non_dry_nightly(tmp_path, monkeypatch, capsys):
-    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.delenv("DREAMING_API_KEY", raising=False)
     # Ignore any real project .env so the test never loads a live key.
     monkeypatch.setattr("dreaming.config.load_dotenv", lambda path: {})
     transcripts = tmp_path / "transcripts"
@@ -493,7 +500,7 @@ def test_missing_key_exits_2_for_non_dry_nightly(tmp_path, monkeypatch, capsys):
     )
     assert code == 2
     err = capsys.readouterr().err
-    assert "DEEPSEEK_API_KEY" in err
+    assert "DREAMING_API_KEY" in err
     assert not (tmp_path / "s.json").exists()
     assert not (tmp_path / "logs").exists()
     assert not (tmp_path / "r").exists()
@@ -735,8 +742,15 @@ def test_nightly_builtin_export_budget_precheck_and_config_errors(tmp_path, monk
     assert "exit code: 4" in log_files(cfg)[0].read_text()
 
     # config errors: both modes, partial flags, unknown source -> exit 2 and state not advanced
-    monkeypatch.setenv("DEEPSEEK_API_KEY", TEST_API_KEY)
-    monkeypatch.setenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
+    monkeypatch.setenv("DREAMING_API_KEY", TEST_API_KEY)
+    monkeypatch.setenv("DREAMING_BASE_URL", "https://api.deepseek.com")
+    for env_name, model_name in {
+        "DREAMING_LEAD_MODEL": "deepseek-v4-pro",
+        "DREAMING_ANALYZER_MODEL": "deepseek-flash",
+        "DREAMING_ORGANIZER_MODEL": "deepseek-flash",
+        "DREAMING_READER_MODEL": "deepseek-flash",
+    }.items():
+        monkeypatch.setenv(env_name, model_name)
     base_flags = [
         "--memory-dir", str(tmp_path / "m2"),
         "--records-dir", str(tmp_path / "r2"),
@@ -789,7 +803,7 @@ def test_nightly_builtin_export_budget_precheck_and_config_errors(tmp_path, monk
 
 
 def test_nightly_export_dry_run_cli_without_key_and_missing_source(tmp_path, monkeypatch, capsys):
-    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.delenv("DREAMING_API_KEY", raising=False)
     src = tmp_path / "cc-source"
     write_cc_source(src, "in.jsonl", "s1", "2026-12-19T10:00:00Z", "hello", mtime=T1 - timedelta(days=3))
     write_cc_source(src, "old.jsonl", "old", "2026-11-01T00:00:00Z", "old", mtime=T1 - timedelta(days=3))

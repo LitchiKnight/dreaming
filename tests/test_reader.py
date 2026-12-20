@@ -235,10 +235,10 @@ def test_reader_max_turns_and_errors(tmp_path, monkeypatch, capsys):
     assert run_reader(cfg, "   ", llm=ScriptedLLM([]), out=io.StringIO(), err=io.StringIO()) == 2
 
     # CLI: missing key exit 2 even before memory validation
-    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.delenv("DREAMING_API_KEY", raising=False)
     code = cli.main(["reader", "--question", "hi", "--memory-dir", str(mem)])
     assert code == 2
-    assert "DEEPSEEK_API_KEY" in capsys.readouterr().err
+    assert "DREAMING_API_KEY" in capsys.readouterr().err
 
 
 def test_reader_cli_parser_max_turns_alias_and_defaults(tmp_path):

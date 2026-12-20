@@ -1,10 +1,8 @@
-# dreaming — 本地复现 CMA "Dreaming with a dynamic workflow"（LLM API 可配置）
+# dreaming — 本地动态 workflow 长期记忆蒸馏（LLM API 可配置）
 
 dreaming 是一个本地运行的长期记忆蒸馏工具：读取一批 agent session transcript，由 LLM 自动提炼并持续维护一个
 wiki 式的长期记忆目录（互链的 Markdown 文件 + 索引），同时产出完整的运行记录与费用报告。
-项目复现 Claude Cookbook 的
-["Dreaming with a dynamic workflow"](https://platform.claude.com/cookbook/managed-agents-cma-dreaming-with-a-dynamic-workflow)，
-但**不依赖 Claude API**：所有 LLM 调用都走可配置的 OpenAI 兼容 API，不引入 Anthropic SDK，也不请求 Anthropic/Claude 服务。
+**不依赖 Claude API**：所有 LLM 调用都走可配置的 OpenAI 兼容 API，不引入 Anthropic SDK，也不请求 Anthropic/Claude 服务。
 
 ## 特点
 
@@ -104,7 +102,7 @@ python3 run_dream.py --transcripts path/to/transcripts --memory-dir memory_store
 - 退出码 0 成功 / 1 运行失败 / 2 配置错误 / 3 输入校验错误 / 4 预算超限（完整定义见
   [docs/configuration.md#exit-codes](docs/configuration.md#exit-codes)）。
 
-### 自定义运行偏好（cookbook `INSTRUCTIONS`）
+### 自定义运行偏好（`INSTRUCTIONS`）
 
 可选的 `--instructions` / `--instructions-file`（或 `.env` 里的 `DREAMING_INSTRUCTIONS` /
 `DREAMING_INSTRUCTIONS_FILE`）用来告诉 analyzer 与 organizer 这份记忆的用途、重点保留什么、如何组织：
@@ -232,6 +230,11 @@ python3 run_dream.py estimate --transcripts path/to/transcripts --budget-usd 0.2
 | [docs/transcript_format.md](docs/transcript_format.md) | 规范纯文本 transcript 格式模板/规则 |
 | [docs/exporters.md](docs/exporters.md) | 导出器适配器接口、IR、新增来源指南 |
 | [dreaming/prompts/README.md](dreaming/prompts/README.md) | 提示词来源与本地改动说明 |
+
+## 参考文档
+
+- Claude Cookbook：[Dreaming with a dynamic workflow](https://platform.claude.com/cookbook/managed-agents-cma-dreaming-with-a-dynamic-workflow)
+- Notebook 源码：[CMA_dreaming_with_a_dynamic_workflow.ipynb](https://github.com/anthropics/claude-cookbooks/blob/main/managed_agents/CMA_dreaming_with_a_dynamic_workflow.ipynb)
 
 ## 测试
 

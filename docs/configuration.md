@@ -43,6 +43,8 @@ left at its default. This page is the full reference; a test
 | budget_usd | --budget-usd | DREAMING_BUDGET_USD | number | 5 | > 0 and ≤ 10000 | Estimated-cost ceiling in USD for the whole run (lead + all agent threads). No new LLM request is sent once the estimated cost reaches it. | 5 |
 | thinking | --thinking | DREAMING_THINKING | enum | enabled | enabled \| disabled | Thinking mode for every request (DeepSeek-style thinking parameter). With tools, reasoning_content is sent back with the assistant history; disabled lowers cost. | enabled |
 | context_max_chars | context: --max-chars; reader: --inject-max-chars | DREAMING_CONTEXT_MAX_CHARS | integer | 4096 | 512–1,000,000 | Maximum length in characters of the memory context text built by `context` (`--max-chars`) and injected into the reader system prompt (`--inject-max-chars`). The whole output always stays within the limit. | 4096 |
+| context_ranking | context: --context-ranking; reader: --context-ranking | DREAMING_CONTEXT_RANKING | enum | enabled | enabled \| disabled | Rank memory index entries in `context` output and `reader` injection by usage frequency plus structural importance (enabled), or keep the original `_index.md` order and grouping byte-for-byte (disabled). `usage` still works when disabled. | enabled |
+| usage_stats_file | — | DREAMING_USAGE_STATS_FILE | path | ~/.cache/dreaming/memory_usage.json | file path (written 0600, atomic) | Aggregated memory usage statistics written by `usage` and read by `context`/`reader` for usage-based ranking (only slugs, counts, weighted scores and timestamps; never transcript text). | ~/.cache/dreaming/memory_usage.json |
 | reader_model | --reader-model | DREAMING_READER_MODEL | string | — (required) | non-empty model name | Model for the read-only `reader` project-assistant session. Required for commands that call the LLM (`run`, `reader`, non-dry-run `nightly`) and for `estimate`; no default. | deepseek-flash |
 | reader_max_turns | --reader-max-turns | DREAMING_READER_MAX_TURNS | integer | 12 | 1–100 | Maximum model turns for the `reader` session (CLI alias: --max-turns); when the reader has not answered by then it fails with exit code 1. | 12 |
 | nightly_state_file | --nightly-state-file | DREAMING_NIGHTLY_STATE_FILE | path | ~/.cache/dreaming/nightly.json | file path (written 0600, atomic) | State file for `nightly`: remembers the last successful run start (window since), status and exit code. Created on first non-dry run; a corrupt file is a configuration error (exit 2). | ~/.cache/dreaming/nightly.json |
@@ -140,6 +142,17 @@ left at its default. This page is the full reference; a test
   text) and `reader --inject-max-chars` (limit for the injected `## Memory index (injected)`
   section). The output is deterministic (no timestamps) and always at most this many
   characters, including the header and truncation note; truncation keeps whole lines only.
+- **context_ranking**: `enabled` (default) sorts the `context` output and the reader's
+  injected index by usage frequency (A, from the usage stats file) plus structural
+  importance (C: inbound `[[slug]]` links and relative freshness). `disabled` restores the
+  legacy output byte-for-byte (original `_index.md` order and `## <domain>` headings,
+  original truncation) and neither reads the stats file nor computes A/C or prints ranking
+  warnings; `usage` still runs independently.
+- **usage_stats_file**: aggregated usage statistics written by `usage` (0600, atomic,
+  schema `dreaming.memory_usage/v1`). Only slugs, session counts, weighted scores and
+  timestamps are stored; never transcript text, queries or secrets. Missing file = silent
+  structural-only ranking; a corrupt file falls back to structural-only ranking with a
+  one-line warning on stderr.
 - **reader_model / reader_max_turns**: the reader session uses `reader_model` and fails
   with exit 1 after `reader_max_turns` turns without an answer. `--max-turns` is accepted
   as an alias of `--reader-max-turns`.
@@ -176,8 +189,8 @@ left at its default. This page is the full reference; a test
   boundary with the file state produced by the expired records, so surviving versions
   reconstruct the same state and `show`/`diff`/`restore` never lose untouched files;
   blobs referenced by the checkpoint are kept while truly orphaned blobs are removed.
-- **Offline commands**: `context`, `versions *`, `export`, `estimate`, `status` and
-  `nightly --dry-run` do not require `DREAMING_API_KEY` or `base_url`, make no network
+- **Offline commands**: `context`, `usage`, `versions *`, `export`, `estimate`, `status`
+  and `nightly --dry-run` do not require `DREAMING_API_KEY` or `base_url`, make no network
   requests and call no LLM. `estimate` still requires the model settings (used for
   pricing). `run`, `reader` and non-dry-run `nightly` still require the key (exit 2).
   `status` is read-only except that `--html` writes the dashboard file.
@@ -191,10 +204,11 @@ left at its default. This page is the full reference; a test
   `--nightly-state-file`, `--nightly-log-dir`, `--nightly-history-file`,
   `--dashboard-html` plus its own `--last`, `--kind`, `--json`, `--html` (see the next
   table); `estimate` accepts `--transcripts` and
-  `--budget-usd`; `context` accepts `--memory-dir`, `--max-chars`; `reader` accepts
-  `--base-url`, `--memory-dir`, `--budget-usd`, `--thinking`, `--reader-model`,
-  `--reader-max-turns`, `--inject-max-chars`; `versions` accepts `--versions-dir`,
-  `--version-retention-days`, `--memory-dir`, `--records-dir`.
+  `--budget-usd`; `context` accepts `--memory-dir`, `--max-chars`, `--context-ranking`;
+  `reader` accepts `--base-url`, `--memory-dir`, `--budget-usd`, `--thinking`,
+  `--reader-model`, `--reader-max-turns`, `--inject-max-chars`, `--context-ranking`;
+  `usage` accepts `--source`, `--window-days`, `--out` (see the next table); `versions`
+  accepts `--versions-dir`, `--version-retention-days`, `--memory-dir`, `--records-dir`.
 - **pre-run estimate gate**: before creating any record/memory directory or calling the
   LLM, `run` (and `nightly` with candidates) estimates cost from transcript sizes (formula
   in [implementation.md](implementation.md)). If the estimate exceeds `--budget-usd`, the command prints the estimate and
@@ -211,6 +225,10 @@ variables or `.env` entries):
 | --- | --- | --- |
 | `context` | `--max-chars N` | Context length limit in characters (maps to `context_max_chars`, default 4096). |
 | `context` | `--out FILE` | Write the context text to FILE atomically with mode 0600 instead of stdout. |
+| `context` / `reader` | `--context-ranking enabled\|disabled` | Ranking mode for context output / reader injection (maps to `context_ranking`, default `enabled`). `disabled` restores the legacy `_index.md` order and `## <domain>` grouping byte-for-byte. |
+| `usage` | `--source DIR` | Session log directory searched recursively for `**/*.jsonl` (default `~/.claude/projects`; read-only). |
+| `usage` | `--window-days N` | Include only sessions whose last valid record time is within the last N days (integer 1–365, default 30). |
+| `usage` | `--out FILE` | Write the usage stats file to FILE (atomic, mode 0600; default `usage_stats_file` / `DREAMING_USAGE_STATS_FILE`). |
 | `reader` | `--question Q` | Required question for the reader (non-empty). |
 | `reader` | `--max-turns N` | Alias of `--reader-max-turns`. |
 | `reader` | `--no-inject` | Do not inject the memory index context into the system prompt. |
@@ -346,6 +364,18 @@ python run_dream.py context --out /tmp/memory_context.txt
 DREAMING_CONTEXT_MAX_CHARS=2048 python run_dream.py reader --question "What do we know about tidewick?" --no-inject
 ```
 
+### Rank context by usage frequency + structural importance (`usage`, offline)
+
+```bash
+# Aggregate local Claude Code session logs into ~/.cache/dreaming/memory_usage.json
+python run_dream.py usage
+python run_dream.py usage --source ~/.claude/projects --window-days 30 --out /tmp/memory_usage.json
+# Ranked context (default enabled); disable to get the byte-identical legacy output
+python run_dream.py context --max-chars 4096
+python run_dream.py context --context-ranking disabled
+# or in .env: DREAMING_CONTEXT_RANKING=disabled
+```
+
 ### Nightly incremental runs (`nightly` + crontab)
 
 ```bash
@@ -414,6 +444,8 @@ DREAMING_READER_MODEL=deepseek-flash
 # DREAMING_THINKING=enabled
 # DREAMING_NODE_BIN=/opt/homebrew/bin/node
 # DREAMING_CONTEXT_MAX_CHARS=4096
+# DREAMING_CONTEXT_RANKING=enabled
+# DREAMING_USAGE_STATS_FILE=~/.cache/dreaming/memory_usage.json
 # DREAMING_READER_MAX_TURNS=12
 # DREAMING_NIGHTLY_STATE_FILE=~/.cache/dreaming/nightly.json
 # DREAMING_NIGHTLY_LOG_DIR=~/.cache/dreaming/nightly
@@ -432,12 +464,16 @@ DREAMING_READER_MODEL=deepseek-flash
 | 0 | Run succeeded: lead JSON parsed, every transcript analyzed by an analyzer thread, organizer completed, no fatal reconciliation difference. When all structural checks pass, a self-reported `index_entries` count that differs from the real `_index.md` entry count is downgraded to a non-fatal warning and the run still exits 0. |
 | 1 | Run failed: analyzer failure, organizer not completed, lead reported 0 processed (after one retry), engine run error, unparseable lead JSON, a fatal reconciliation difference (including lead `index_entries` != organizer's return, `organized`/`failures`/`inputs_processed` mismatches, or any index difference while structural checks fail), or no workflow run started. |
 | 2 | Configuration error (missing API key, invalid value, out of range, bad CLI usage). |
-| 3 | Input validation error (missing transcript directory, unsafe file name, empty directory, more than 500 files; for `context`/`reader` a missing memory directory or `_index.md`; for `export` a missing source; for `versions` a missing version/file/memory directory). For `run`, no records or memory directory are created. |
+| 3 | Input validation error (missing transcript directory, unsafe file name, empty directory, more than 500 files; for `context`/`reader` a missing memory directory or `_index.md`; for `usage` a missing source directory or memory directory/`_index.md`; for `export` a missing source; for `versions` a missing version/file/memory directory). For `run`, no records or memory directory are created. |
 | 4 | Budget exceeded: either the pre-run estimate exceeded `--budget-usd` (nothing created, no LLM request sent; `estimate` also exits 4) or the estimated cost reached the budget during the run (no new LLM requests were sent; completed memory and snapshots are kept). |
 
 `status` is a read-only summary command: it exits **0** even when runs failed or data files are
 missing/corrupt (failures are reported in its output and in `alerts`), and exits **2** only for
 usage/configuration errors (for example `--last` outside 1–1000). See [monitoring.md](monitoring.md).
+
+`usage` exits **0** on success, **2** for invalid arguments/configuration (for example
+`--window-days` outside 1–365), **3** when the source directory or the memory directory /
+`_index.md` is missing, and **1** when writing the stats file fails.
 
 ### Reconciliation warnings
 

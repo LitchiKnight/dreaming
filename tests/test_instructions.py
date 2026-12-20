@@ -510,7 +510,7 @@ def test_instructions_flags_only_on_run_and_nightly():
 
     for command in ("run", "nightly"):
         assert {"--instructions", "--instructions-file"} <= flags_of(command)
-    for command in ("context", "reader", "export", "versions", "estimate"):
+    for command in ("context", "reader", "usage", "export", "versions", "estimate"):
         assert "--instructions" not in flags_of(command)
         assert "--instructions-file" not in flags_of(command)
 

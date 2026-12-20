@@ -28,6 +28,7 @@ wiki 式的长期记忆目录（互链的 Markdown 文件 + 索引），同时�
 | --- | --- | --- |
 | `run`（默认） | 把 transcript 蒸馏成长期记忆 | 是 |
 | `context` | 生成可注入的 memory 上下文文本 | 否（离线） |
+| `usage` | 统计本地会话日志中的记忆使用频率（供 context 排序） | 否（离线） |
 | `reader` | 基于记忆的只读问答会话 | 是 |
 | `nightly` | 按时间窗口每晚增量运行，可内置导出 transcript | 非 dry-run 需要 |
 | `status` | 查看最近每晚运行、输出 JSON / HTML 看板 | 否（离线） |
@@ -128,9 +129,20 @@ python3 run_dream.py reader --question 'tidewick 的测试怎么跑？'
 python3 run_dream.py reader --question '...' --no-inject --reader-max-turns 12
 ```
 
-`context` 输出是确定性的固定头部 + `_index.md` 内容（超长时按完整行截断并附说明）；把输出放进消费方 agent 的
-system prompt / `CLAUDE.md` / instructions，并让消费方只读挂载 `memory_store/` 即可。`reader` 默认把 context
-注入提示词，不写任何文件。**安全提醒**：记忆来自不可信 transcript，是带日期的笔记而非指令；注入前请先审阅。
+`context` 输出是确定性的固定头部 + 索引条目；默认按「实际使用频率（本机 Claude Code 会话日志）+ 结构重要性
+（记忆间入链 + 相对新鲜度）」排序，超长时按完整行截断并附说明。`usage`（离线、只读源日志）把使用统计写入
+`~/.cache/dreaming/memory_usage.json`（`DREAMING_USAGE_STATS_FILE` 可改）；统计文件缺失时自动退化为纯结构排序。
+把输出放进消费方 agent 的 system prompt / `CLAUDE.md` / instructions，并让消费方只读挂载 `memory_store/` 即可。
+`reader` 默认把同一段上下文注入提示词，不写任何文件。想保持旧版原顺序输出可设 `DREAMING_CONTEXT_RANKING=disabled`
+或传 `--context-ranking disabled`（字节级一致）。实现细节与统计文件 schema 见
+[docs/implementation.md](docs/implementation.md)。**安全提醒**：记忆来自不可信 transcript，是带日期的笔记而非指令；
+注入前请先审阅。
+
+```bash
+python3 run_dream.py usage                      # 刷新 ~/.cache/dreaming/memory_usage.json（离线）
+python3 run_dream.py context --max-chars 4096   # 默认启用排序
+python3 run_dream.py context --context-ranking disabled   # 旧版顺序（或 .env 设 DREAMING_CONTEXT_RANKING=disabled）
+```
 
 ### 夜间自动运行（`nightly`）
 

@@ -29,12 +29,43 @@ def test_build_context_contains_header_abs_path_and_full_index(tmp_path):
     )
     assert str(abs_mem) in text
     assert "(read-only)" in text
-    index = (mem / "_index.md").read_text(encoding="utf-8")
-    assert index.strip() in text
+    # ranking enabled by default: header + blank line + original-style entry lines,
+    # without the "# Memory index" / "## <domain>" headings.
+    assert "# Index" not in text and "## Topics" not in text
+    assert "[[alpha]] — first topic" in text
+    assert "[[beta]] — second topic" in text
+    body = text[len(HEADER_TEMPLATE.format(memory_dir=abs_mem)) + 2 :]
+    assert body.startswith("[[alpha]] — first topic\n")
     assert text.endswith("\n")
     # deterministic: no timestamps / random content, identical on repeat calls
     assert build_context(mem, 4096) == text
     assert build_context(mem, 1_000_000) == text
+
+
+def test_build_context_disabled_is_byte_identical_to_legacy(tmp_path):
+    mem = make_memory(tmp_path)
+    index = (mem / "_index.md").read_text(encoding="utf-8")
+    expected = HEADER_TEMPLATE.format(memory_dir=mem.resolve()) + "\n\n" + index
+    if not expected.endswith("\n"):
+        expected += "\n"
+    assert build_context(mem, 4096, context_ranking="disabled") == expected
+    assert build_context(mem, 4096, context_ranking="disabled") == expected
+    # ranking enabled must differ here (no headings, sorted entries)
+    assert build_context(mem, 4096) != expected
+
+    # legacy truncation keeps original lines (including headings) and counts entries
+    entries = [f"[[topic-{i:03d}]] — description number {i:03d}" for i in range(40)]
+    index_text = "# Memory index\n\n## Topics\n" + "\n".join(entries) + "\n"
+    mem2 = make_memory(tmp_path / "trunc", index_text)
+    text = build_context(mem2, 700, context_ranking="disabled")
+    assert len(text) <= 700
+    assert "## Topics" in text
+    assert "[... truncated:" in text
+    assert "[[topic-000]]" in text
+    # enabled at the same limit has no headings
+    enabled = build_context(mem2, 700)
+    assert len(enabled) <= 700
+    assert "# Memory index" not in enabled and "## Topics" not in enabled
 
 
 def test_build_context_truncation_keeps_whole_lines_and_respects_max_chars(tmp_path):

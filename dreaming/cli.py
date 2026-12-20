@@ -11,12 +11,13 @@ from . import __version__
 from .config import CONFIG_SPECS, ConfigError, resolve_config
 from .orchestrator import EXIT_CONFIG, EXIT_FAILURE, EXIT_OK, Orchestrator
 
-COMMANDS = ("run", "context", "reader", "nightly", "export", "versions", "estimate", "status")
+COMMANDS = ("run", "context", "reader", "usage", "nightly", "export", "versions", "estimate", "status")
 
 COMMAND_HELP = {
     "run": "Dream over transcripts into a memory directory (default when no command is given).",
     "context": "Print the memory context text to inject into a consumer agent (offline).",
     "reader": "Ask a read-only project-assistant question about the memory (configured LLM API).",
+    "usage": "Aggregate memory usage from local Claude Code session logs (offline).",
     "nightly": "Run incrementally over transcripts modified since the last successful run.",
     "export": "Export agent session logs to canonical plain-text transcripts (offline).",
     "versions": "List/show/diff/restore/redact memory versions (offline).",
@@ -104,6 +105,40 @@ def build_reader_parser() -> argparse.ArgumentParser:
         dest="no_inject",
         action="store_true",
         help="Do not inject the context text into the reader system prompt.",
+    )
+    return parser
+
+
+def build_usage_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="dreaming usage",
+        description=(
+            "Aggregate memory usage from local Claude Code session logs (**/*.jsonl) into "
+            "the usage stats file read by `context`/`reader` ranking. Offline, read-only "
+            "on the source logs, no API key and no LLM calls."
+        ),
+    )
+    parser.add_argument(
+        "--source",
+        dest="source_path",
+        default=None,
+        metavar="DIR",
+        help="Session log directory searched recursively for *.jsonl (default: ~/.claude/projects).",
+    )
+    parser.add_argument(
+        "--window-days",
+        dest="window_days",
+        type=int,
+        default=None,
+        metavar="N",
+        help="Include sessions active within the last N days (integer 1-365, default 30).",
+    )
+    parser.add_argument(
+        "--out",
+        dest="out_path",
+        default=None,
+        metavar="FILE",
+        help="Write usage stats to FILE (atomic, mode 0600; default: usage_stats_file).",
     )
     return parser
 
@@ -286,6 +321,7 @@ def build_parser(command: str) -> argparse.ArgumentParser:
         "run": build_run_parser,
         "context": build_context_parser,
         "reader": build_reader_parser,
+        "usage": build_usage_parser,
         "nightly": build_nightly_parser,
         "export": build_export_parser,
         "versions": build_versions_parser,
@@ -306,7 +342,7 @@ def _top_help() -> str:
         + commands
         + "\n\n"
         "Configuration precedence: CLI flag > environment variable > project .env > default.\n"
-        "Offline commands (context, export, versions, status, nightly --dry-run) need no "
+        "Offline commands (context, usage, export, versions, status, nightly --dry-run) need no "
         "DREAMING_API_KEY and make no network requests; estimate needs the model settings "
         "(for pricing) but no API key.\n"
         "See docs/configuration.md for every option and scenario examples.\n\n"
@@ -403,6 +439,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                 config,
                 namespace.question,
                 inject=not bool(getattr(namespace, "no_inject", False)),
+            )
+        if command == "usage":
+            from .usage import run_usage
+
+            return run_usage(
+                config,
+                source=getattr(namespace, "source_path", None),
+                window_days=getattr(namespace, "window_days", None),
+                out_path=getattr(namespace, "out_path", None),
             )
         if command == "nightly":
             from .nightly import run_nightly

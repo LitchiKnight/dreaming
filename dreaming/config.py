@@ -307,6 +307,37 @@ CONFIG_SPECS: tuple[ConfigSpec, ...] = (
         cli_by_command={"context": "--max-chars", "reader": "--inject-max-chars"},
     ),
     ConfigSpec(
+        key="context_ranking",
+        cli=None,
+        env="DREAMING_CONTEXT_RANKING",
+        kind="enum",
+        default="enabled",
+        range_text="enabled | disabled",
+        description=(
+            "Rank memory index entries in `context` output and `reader` injection by "
+            "usage frequency plus structural importance (enabled), or keep the original "
+            "`_index.md` order and grouping byte-for-byte (disabled). `usage` still "
+            "works when disabled."
+        ),
+        example="enabled",
+        choices=("enabled", "disabled"),
+        cli_by_command={"context": "--context-ranking", "reader": "--context-ranking"},
+    ),
+    ConfigSpec(
+        key="usage_stats_file",
+        cli=None,
+        env="DREAMING_USAGE_STATS_FILE",
+        kind="path",
+        default="~/.cache/dreaming/memory_usage.json",
+        range_text="file path (written 0600, atomic)",
+        description=(
+            "Aggregated memory usage statistics written by `usage` and read by "
+            "`context`/`reader` for usage-based ranking (only slugs, counts, weighted "
+            "scores and timestamps; never transcript text)."
+        ),
+        example="~/.cache/dreaming/memory_usage.json",
+    ),
+    ConfigSpec(
         key="reader_model",
         cli="--reader-model",
         env="DREAMING_READER_MODEL",
@@ -496,6 +527,10 @@ class Config:
     budget_usd: float
     thinking: str
     context_max_chars: int = 4096
+    context_ranking: str = "enabled"
+    usage_stats_file: Path = field(
+        default_factory=lambda: Path.home() / ".cache" / "dreaming" / "memory_usage.json"
+    )
     reader_model: str | None = None
     reader_max_turns: int = 12
     nightly_state_file: Path = field(default_factory=lambda: Path.home() / ".cache" / "dreaming" / "nightly.json")
@@ -859,6 +894,8 @@ def resolve_config(
         budget_usd=values["budget_usd"],
         thinking=values["thinking"],
         context_max_chars=values["context_max_chars"],
+        context_ranking=values["context_ranking"],
+        usage_stats_file=values["usage_stats_file"],
         reader_model=values.get("reader_model"),
         reader_max_turns=values["reader_max_turns"],
         nightly_state_file=values["nightly_state_file"],

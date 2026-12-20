@@ -34,6 +34,7 @@ def make_config(tmp_path: Path, **overrides: Any) -> Config:
         "nightly_state_file": str(tmp_path / "cache" / "nightly.json"),
         "nightly_log_dir": str(tmp_path / "cache" / "nightly"),
         "nightly_history_file": str(tmp_path / "cache" / "nightly_history.jsonl"),
+        "usage_stats_file": str(tmp_path / "cache" / "memory_usage.json"),
         "dashboard_html": str(tmp_path / "dashboard.html"),
         "max_concurrency": "8",
         "budget_usd": "5",

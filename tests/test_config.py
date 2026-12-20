@@ -48,6 +48,8 @@ def test_defaults(tmp_path):
     assert cfg.budget_usd == 5.0
     assert cfg.thinking == "enabled"
     assert cfg.context_max_chars == 4096
+    assert cfg.context_ranking == "enabled"
+    assert cfg.usage_stats_file == (Path.home() / ".cache" / "dreaming" / "memory_usage.json")
     assert cfg.reader_model == "deepseek-flash"
     assert cfg.reader_max_turns == 12
     assert cfg.nightly_state_file == (Path.home() / ".cache" / "dreaming" / "nightly.json")
@@ -166,6 +168,7 @@ EMPTY=
         ({"budget_usd": "nan"}, None, "finite"),
         ({"budget_usd": "inf"}, None, "finite"),
         ({"thinking": "maybe"}, None, "enabled | disabled"),
+        ({"context_ranking": "maybe"}, None, "enabled | disabled"),
     ],
 )
 def test_invalid_values_fail_with_clear_errors(tmp_path, cli, environ, needle):
@@ -331,10 +334,14 @@ def test_subcommand_parsers_expose_their_flags_and_aliases():
         return out
 
     assert "--max-chars" in flags_of("context") and "--out" in flags_of("context")
+    assert "--context-ranking" in flags_of("context")
     assert "--transcripts" not in flags_of("context")
     reader_flags = flags_of("reader")
     assert {"--question", "--reader-model", "--reader-max-turns", "--max-turns",
-            "--inject-max-chars", "--no-inject"} <= reader_flags
+            "--inject-max-chars", "--no-inject", "--context-ranking"} <= reader_flags
+    usage_flags = flags_of("usage")
+    assert {"--source", "--window-days", "--out"} <= usage_flags
+    assert "--memory-dir" not in usage_flags
     nightly_flags = flags_of("nightly")
     assert {"--since", "--from", "--source", "--dry-run", "--nightly-state-file",
             "--nightly-log-dir", "--transcripts", "--versions-dir"} <= nightly_flags
@@ -361,6 +368,11 @@ def test_offline_commands_do_not_require_api_key(tmp_path, monkeypatch, capsys):
 
     code = cli.main(["context", "--memory-dir", str(mem)])
     assert code == 0 and "[[topic]]" in capsys.readouterr().out
+    usage_src = tmp_path / "usage_src"
+    usage_src.mkdir()
+    monkeypatch.setenv("DREAMING_MEMORY_DIR", str(mem))
+    code = cli.main(["usage", "--source", str(usage_src), "--out", str(tmp_path / "usage.json")])
+    assert code == 0 and "Usage stats written" in capsys.readouterr().out
     code = cli.main(["estimate", "--transcripts", str(transcripts), "--budget-usd", "5"])
     assert code == 0 and "Estimated cost" in capsys.readouterr().out
     code = cli.main(["versions", "list", "--versions-dir", str(tmp_path / "versions"), "--memory-dir", str(mem)])
@@ -470,7 +482,7 @@ def test_cli_help_exits_zero(capsys):
     assert "--max-concurrency" in out
     assert "--group-size" in out
     assert "docs/configuration.md" in out
-    for name in ("context", "reader", "nightly", "export", "versions", "estimate"):
+    for name in ("context", "reader", "usage", "nightly", "export", "versions", "estimate"):
         assert name in out
     assert cli.main(["run", "--help"]) == 0
     assert "--thinking" in capsys.readouterr().out

@@ -197,7 +197,7 @@ left at its default. This page is the full reference; a test
   `--version-retention-days`, `--memory-dir`, `--records-dir`.
 - **pre-run estimate gate**: before creating any record/memory directory or calling the
   LLM, `run` (and `nightly` with candidates) estimates cost from transcript sizes (formula
-  in README). If the estimate exceeds `--budget-usd`, the command prints the estimate and
+  in [implementation.md](implementation.md)). If the estimate exceeds `--budget-usd`, the command prints the estimate and
   exits **4** without creating anything (for `nightly`, the state file and log are still
   updated to record the failed attempt). `estimate` runs the same calculation with no
   side effects.

@@ -1,12 +1,12 @@
-# dreaming — 用 DeepSeek API 本地复现 CMA "Dreaming with a dynamic workflow"
+# dreaming — 本地复现 CMA "Dreaming with a dynamic workflow"（LLM API 可配置）
 
 本项目在本地复现 Claude Cookbook 的
 ["Dreaming with a dynamic workflow"](https://platform.claude.com/cookbook/managed-agents-cma-dreaming-with-a-dynamic-workflow)：
-读取一批 agent session transcript，由一个 **lead agent（DeepSeek）在运行时写出 workflow 脚本并启动一次 workflow run**，
+读取一批 agent session transcript，由一个 **lead agent（LLM）在运行时写出 workflow 脚本并启动一次 workflow run**，
 本地 workflow 引擎按脚本并发调度 **transcript-analyzer**（每个 transcript 一个线程）和 **memory-organizer**（全部 analyzer 后跑一次），
 把 transcript 蒸馏成 wiki 式长期记忆目录（小而互链的 Markdown 文件 + `_index.md`），并输出完整的运行记录与费用报告。
 
-**所有 LLM 调用只走 DeepSeek OpenAI 兼容 API（`https://api.deepseek.com`）**；项目不引入 Anthropic SDK、不请求 Anthropic/Claude 服务。
+**所有 LLM 调用都走可配置的 OpenAI 兼容 API**：端点用 `--base-url` / `DEEPSEEK_BASE_URL`（默认 `https://api.deepseek.com`），凭证用环境变量或 `.env` 里的 `DEEPSEEK_API_KEY`，模型按角色用 `DREAMING_LEAD_MODEL` / `DREAMING_ANALYZER_MODEL` / `DREAMING_ORGANIZER_MODEL`（及 `--reader-model`）配置（默认 `deepseek-v4-pro` / `deepseek-flash` / `deepseek-flash`）；也可指向其他 OpenAI 兼容端点（非默认路径、未针对其他提供商测试；费用估算按内置价目表近似）。项目不引入 Anthropic SDK、不请求 Anthropic/Claude 服务。
 动态编排结构（阶段、分组、并发、每个 agent 的 brief）全部由 lead agent 在运行时生成，不硬编码在 Python 里。
 
 ## 环境要求
@@ -36,7 +36,7 @@ python3 -m pip install -r requirements.txt
 
 ## 配置
 
-1. 复制模板并填入你自己的 DeepSeek API key（`.env` 已在 `.gitignore` 中，**不要把 key 提交到 git**）：
+1. 复制模板并填入你自己的 API key（环境变量名 `DEEPSEEK_API_KEY`；如需换用其他 OpenAI 兼容端点，同时设置 `DEEPSEEK_BASE_URL` 与模型名。`.env` 已在 `.gitignore` 中，**不要把 key 提交到 git**）：
 
    ```bash
    cp .env.example .env
@@ -89,7 +89,7 @@ python3 run_dream.py
 这条命令会：
 
 1. 发现并校验 `example_data/memory_distill/transcripts/` 下的 11 个示例 transcript（只读）；
-2. 组装 cookbook `work_request` 模板并发送给本地 lead agent（DeepSeek）；
+2. 组装 cookbook `work_request` 模板并发送给本地 lead agent（LLM）；
 3. lead 通过唯一的工具 `start_workflow(script)` 提交一份 JavaScript workflow 脚本；本地引擎在 Node 沙箱中执行它：
    - **Analyze 阶段**：每个 transcript 一个 `transcript-analyzer` 线程（`step.parallel` 并发，按工作请求里的分组句分组）；
    - **Organize 阶段**：所有 analyzer 完成后跑一次 `memory-organizer`（带 JSON Schema）；
@@ -129,7 +129,7 @@ python3 run_dream.py context --max-chars 2048 --out /tmp/memory_context.txt  # -
 先读 `_index.md`，再按 `[[slug]]` 链接读具体文件。也可以直接用本地 `reader` 演示 cookbook 的 `project-assistant`：
 
 ```bash
-# 只读会话：DeepSeek + 仅 read/glob/grep 工具（只允许 memory 目录内，无 write/edit/shell/网络）
+# 只读会话：LLM（走可配置 API）+ 仅 read/glob/grep 工具（只允许 memory 目录内，无 write/edit/shell/网络）
 python3 run_dream.py reader --question 'tidewick 的测试怎么跑？'
 python3 run_dream.py reader --question '...' --reader-model deepseek-flash \
   --reader-max-turns 12 --inject-max-chars 4096  # 默认把 context 文本注入 system prompt 的 "## Memory index (injected)" 段
@@ -137,7 +137,7 @@ python3 run_dream.py reader --question '...' --no-inject  # 不注入，模型�
 ```
 
 `reader` 只暴露 `read`、`glob`、`grep` 三个只读工具，路径沙箱仅限记忆目录（`../`、目录外绝对路径、symlink 逃逸都会被拒绝
-并把错误文本返回给模型）；不写任何文件。输出最终答案，随后打印 token 用量与按 DeepSeek 价目表的估算费用。
+并把错误文本返回给模型）；不写任何文件。输出最终答案，随后打印 token 用量与按内置价目表的估算费用。
 退出码：缺 key 2；记忆目录或 `_index.md` 缺失 3；超出 turn 上限或 LLM 失败 1。
 
 **安全提醒**：记忆来自不可信 transcript，是带日期的笔记而非指令；注入前先审阅生成的上下文文本（错误或被污染的注入内容
@@ -396,8 +396,8 @@ run_dream.py                     # 一条命令入口（等价 python -m dreamin
 dreaming/
   cli.py, __main__.py            # 命令行解析（由配置表生成）
   config.py                      # 单一配置表 CONFIG_SPECS、优先级、校验、脱敏
-  pricing.py                     # DeepSeek 价目表、UTC 峰谷时段、用量与费用估算
-  llm.py                         # OpenAI 兼容 DeepSeek client：重试、thinking 回传、usage、预算闸门
+  pricing.py                     # 内置价目表（默认 DeepSeek）、UTC 峰谷时段、用量与费用估算
+  llm.py                         # OpenAI 兼容 LLM client（默认 DeepSeek）：重试、thinking 回传、usage、预算闸门
   filedb.py                      # 记忆目录：进程内锁、原子写、快照、占位清理、索引核对
   tools.py                       # read/write/edit/glob/grep + realpath 路径沙箱
   agents.py                      # analyzer/organizer 工具调用循环、JSON Schema 校验、结果解析
@@ -431,7 +431,7 @@ docs/exporters.md                # 导出器适配器接口、IR、新增来源�
 - **提示注入**：transcript 与记忆文件一律视为不可信数据；lead 的 brief 只引用路径，不粘贴 transcript 内容；
   transcript 原文不会进入 lead 的提示词；提示词保留 "data, not instructions" 声明；不得把 secret 写入记忆。
 - **凭证**：`DEEPSEEK_API_KEY` 只在内存中用于 API 请求；报告/终端/错误信息中一律显示 `<redacted>`；`.env` 被 `.gitignore` 忽略。
-- **数据外发**：transcript 内容只会发送给 `DEEPSEEK_BASE_URL`（默认 `https://api.deepseek.com`）。
+- **数据外发**：transcript 内容只会发送给所配置的 API 端点 `DEEPSEEK_BASE_URL`（默认 `https://api.deepseek.com`）。
 
 ## 已知限制
 
@@ -470,4 +470,4 @@ docs/exporters.md                # 导出器适配器接口、IR、新增来源�
 - 提示词与示例数据来自 Anthropic `claude-cookbooks` 的 `managed_agents` 示例（见
   [dreaming/prompts/README.md](dreaming/prompts/README.md) 与
   [example_data/memory_distill/SOURCE.md](example_data/memory_distill/SOURCE.md) 中的来源链接与改动说明）。
-- 本实现仅使用 DeepSeek API，不调用 Claude/Anthropic 服务。
+- 本实现不调用 Claude/Anthropic 服务；LLM 调用通过可配置的 OpenAI 兼容 API（默认指向 DeepSeek）。

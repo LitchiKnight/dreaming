@@ -85,7 +85,8 @@ CONFIG_SPECS: tuple[ConfigSpec, ...] = (
         default=None,
         range_text="required (non-empty)",
         description=(
-            "DeepSeek API key. Read from the environment or the project .env file only; "
+            "API key for the configured OpenAI-compatible LLM API (default provider: DeepSeek). "
+            "Read from the environment or the project .env file only; "
             "it is redacted in terminal output and reports and must never be committed."
         ),
         example="your-deepseek-api-key",
@@ -99,8 +100,9 @@ CONFIG_SPECS: tuple[ConfigSpec, ...] = (
         default="https://api.deepseek.com",
         range_text="http:// or https:// URL",
         description=(
-            "DeepSeek OpenAI-compatible API base URL. Use https://api.deepseek.com "
-            "(the root, without any protocol-compatibility sub-path)."
+            "Base URL of the OpenAI-compatible LLM API. Defaults to DeepSeek "
+            "(https://api.deepseek.com; use the root, without any protocol-compatibility "
+            "sub-path); can point to another OpenAI-compatible endpoint."
         ),
         example="https://api.deepseek.com",
         commands=("run", "nightly", "reader"),
@@ -263,8 +265,8 @@ CONFIG_SPECS: tuple[ConfigSpec, ...] = (
         default="enabled",
         range_text="enabled | disabled",
         description=(
-            "DeepSeek thinking mode for every request. With tools, reasoning_content is "
-            "sent back with the assistant history; disabled lowers cost."
+            "Thinking mode for every request (DeepSeek-style thinking parameter). With tools, "
+            "reasoning_content is sent back with the assistant history; disabled lowers cost."
         ),
         example="enabled",
         choices=("enabled", "disabled"),

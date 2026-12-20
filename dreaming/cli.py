@@ -16,7 +16,7 @@ COMMANDS = ("run", "context", "reader", "nightly", "export", "versions", "estima
 COMMAND_HELP = {
     "run": "Dream over transcripts into a memory directory (default when no command is given).",
     "context": "Print the memory context text to inject into a consumer agent (offline).",
-    "reader": "Ask a read-only project-assistant question about the memory (DeepSeek).",
+    "reader": "Ask a read-only project-assistant question about the memory (configured LLM API).",
     "nightly": "Run incrementally over transcripts modified since the last successful run.",
     "export": "Export agent session logs to canonical plain-text transcripts (offline).",
     "versions": "List/show/diff/restore/redact memory versions (offline).",
@@ -54,9 +54,9 @@ def build_run_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="dreaming run",
         description=(
-            "Dream over transcripts with DeepSeek: a lead agent writes and starts a workflow, "
+            "Dream over transcripts: a lead agent writes and starts a workflow, "
             "analyzer threads distill transcripts into a wiki-style memory directory, then one "
-            "organizer tidies it. All LLM calls go to the DeepSeek OpenAI-compatible API."
+            "organizer tidies it. All LLM calls go to the configured OpenAI-compatible API."
         ),
     )
     _add_config_flags(parser, "run")

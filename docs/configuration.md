@@ -28,8 +28,8 @@ left at its default. This page is the full reference; a test
 
 | Config key | CLI flag | Environment variable | Type | Default | Range | Description | Example |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| api_key | — | DEEPSEEK_API_KEY | string (secret) | — (required) | required (non-empty) | DeepSeek API key. Read from the environment or the project .env file only; it is redacted in terminal output and reports and must never be committed. | your-deepseek-api-key |
-| base_url | --base-url | DEEPSEEK_BASE_URL | string | https://api.deepseek.com | http:// or https:// URL | DeepSeek OpenAI-compatible API base URL. Use https://api.deepseek.com (the root, without any protocol-compatibility sub-path). | https://api.deepseek.com |
+| api_key | — | DEEPSEEK_API_KEY | string (secret) | — (required) | required (non-empty) | API key for the configured OpenAI-compatible LLM API (default provider: DeepSeek). Read from the environment or the project .env file only; it is redacted in terminal output and reports and must never be committed. | your-deepseek-api-key |
+| base_url | --base-url | DEEPSEEK_BASE_URL | string | https://api.deepseek.com | http:// or https:// URL | Base URL of the OpenAI-compatible LLM API. Defaults to DeepSeek (https://api.deepseek.com; use the root, without any protocol-compatibility sub-path); can point to another OpenAI-compatible endpoint. | https://api.deepseek.com |
 | transcripts | --transcripts | DREAMING_TRANSCRIPTS | path | example_data/memory_distill/transcripts | directory path (relative paths resolve against the project root) | Directory of input transcript files (.txt, .log, .json, .jsonl, .md). Files are read-only. | example_data/memory_distill/transcripts |
 | memory_dir | --memory-dir | DREAMING_MEMORY_DIR | path | memory_store | directory path (relative paths resolve against the project root) | Local wiki-style memory directory (Markdown files + _index.md). Created if missing; updated incrementally on later runs. | memory_store |
 | records_dir | --records-dir | DREAMING_RECORDS_DIR | path | records | directory path (relative paths resolve against the project root) | Root directory for per-run record folders (git-ignored). Each run creates records/<UTC timestamp>/. | records |
@@ -41,7 +41,7 @@ left at its default. This page is the full reference; a test
 | group_size | --group-size | DREAMING_GROUP_SIZE | integer | 20 | 1–500 | Group size written into the work request sent to the lead ("groups of about N"); the lead shapes the workflow script around it. | 5 |
 | run_timeout_minutes | --run-timeout-minutes | DREAMING_RUN_TIMEOUT_MINUTES | integer | 180 | 1–1440 | Timeout in minutes for one workflow run; on timeout the sandbox process is terminated and queued or running threads are cancelled. | 180 |
 | budget_usd | --budget-usd | DREAMING_BUDGET_USD | number | 5 | > 0 and ≤ 10000 | Estimated-cost ceiling in USD for the whole run (lead + all agent threads). No new LLM request is sent once the estimated cost reaches it. | 5 |
-| thinking | --thinking | DREAMING_THINKING | enum | enabled | enabled \| disabled | DeepSeek thinking mode for every request. With tools, reasoning_content is sent back with the assistant history; disabled lowers cost. | enabled |
+| thinking | --thinking | DREAMING_THINKING | enum | enabled | enabled \| disabled | Thinking mode for every request (DeepSeek-style thinking parameter). With tools, reasoning_content is sent back with the assistant history; disabled lowers cost. | enabled |
 | context_max_chars | context: --max-chars; reader: --inject-max-chars | DREAMING_CONTEXT_MAX_CHARS | integer | 4096 | 512–1,000,000 | Maximum length in characters of the memory context text built by `context` (`--max-chars`) and injected into the reader system prompt (`--inject-max-chars`). The whole output always stays within the limit. | 4096 |
 | reader_model | --reader-model | DREAMING_READER_MODEL | string | deepseek-flash | non-empty model name | Model for the read-only `reader` project-assistant session. | deepseek-flash |
 | reader_max_turns | --reader-max-turns | DREAMING_READER_MAX_TURNS | integer | 12 | 1–100 | Maximum model turns for the `reader` session (CLI alias: --max-turns); when the reader has not answered by then it fails with exit code 1. | 12 |
@@ -59,9 +59,11 @@ left at its default. This page is the full reference; a test
 - **api_key**: there is no CLI flag on purpose (command lines are visible in process
   lists). Put `DEEPSEEK_API_KEY` in the environment or in `.env`. The project never reads
   `ANTHROPIC_*` variables or calls Anthropic endpoints.
-- **base_url**: must be the DeepSeek OpenAI-compatible root (`https://api.deepseek.com`).
-  The Anthropic-compatible endpoint suffix (`/anthropic`) is a different protocol and
-  should not be used here.
+- **base_url**: the OpenAI-compatible LLM API root; defaults to DeepSeek
+  (`https://api.deepseek.com`) and can be pointed at another OpenAI-compatible endpoint
+  (non-default path, not tested against other providers; pricing estimates use the
+  built-in DeepSeek list prices). The Anthropic-compatible endpoint suffix (`/anthropic`)
+  is a different protocol and should not be used here.
 - **models**: the defaults put the stronger model (`deepseek-v4-pro`) on the lead agent
   and the cheaper model (`deepseek-flash`) on the analyzer and organizer threads. Any
   role can be overridden independently, e.g. all `deepseek-flash` to lower cost. Unknown

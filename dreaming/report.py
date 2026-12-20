@@ -84,6 +84,13 @@ def print_summary(report: dict[str, Any], out: TextIO | None = None) -> None:
     out = out or sys.stdout
     print("", file=out)
     print(f"=== dreaming run {report.get('run_id')}: {report.get('status')} (exit {report.get('exit_code')}) ===", file=out)
+    rollback = report.get("rollback") or {}
+    if rollback.get("performed"):
+        print(
+            "Rollback: performed — memory_store restored to pre-run state "
+            f"(restored_from: {rollback.get('restored_from')}; reason: {rollback.get('reason')})",
+            file=out,
+        )
     config = report.get("config") or {}
     sources = report.get("config_sources") or {}
     if config:
@@ -233,7 +240,8 @@ def _md_table(rows: list[tuple[str, ...]], headers: tuple[str, ...]) -> str:
 
 def render_markdown(report: dict[str, Any]) -> str:
     sections: list[str] = []
-    sections.append(
+    rollback = report.get("rollback") or {}
+    header = (
         f"# Dreaming run report: {report.get('run_id')}\n\n"
         f"- Status: **{report.get('status')}** (exit code {report.get('exit_code')})\n"
         f"- Started: {report.get('started_at')}\n"
@@ -241,6 +249,31 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"- Duration: {format_seconds(report.get('duration_s', 0.0))}\n"
         f"- Records: `{report.get('records_dir')}`\n"
     )
+    if rollback.get("performed"):
+        header += (
+            "- Rollback: **performed** — memory_store restored to pre-run state "
+            f"(restored_from: `{rollback.get('restored_from')}`; reason: {rollback.get('reason')})\n"
+        )
+    sections.append(header)
+    if rollback:
+        rb_lines = [
+            "## Rollback\n",
+            f"- Performed: **{bool(rollback.get('performed'))}**",
+            f"- Reason: {rollback.get('reason')}",
+            f"- Restored from: `{rollback.get('restored_from')}`",
+        ]
+        if rollback.get("performed"):
+            rb_lines.append(
+                f"- Files restored: {rollback.get('files_restored', 0)}; "
+                f"files removed: {rollback.get('files_removed', 0)}"
+            )
+            rb_lines.append(
+                f"- Version records: pre-rollback={rollback.get('pre_rollback_version_id') or '—'}, "
+                f"rollback={rollback.get('version_id') or '—'}"
+            )
+        if rollback.get("error"):
+            rb_lines.append(f"- Error: {rollback.get('error')}")
+        sections.append("\n".join(rb_lines))
 
     config = report.get("config", {})
     sources = report.get("config_sources", {})

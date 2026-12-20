@@ -515,7 +515,10 @@ def test_single_analyzer_failure_does_not_stop_others_and_exits_nonzero(tmp_path
     # reconciliation is consistent with an accurate lead report
     assert report["reconciliation"]["consistent"] is True
     assert report["organizer"]["ok"] is True
-    assert (cfg.memory_dir / "02-beta.md").exists()
+    # F2: a fatal failure (exit 1) rolls memory_store back to its pre-run state.
+    assert report["rollback"]["performed"] is True
+    assert "analyzer failure" in report["rollback"]["reason"]
+    assert not (cfg.memory_dir / "02-beta.md").exists()
     assert not (cfg.memory_dir / "01-alpha.md").exists()
     assert any("analyzer failure" in p for p in report["problems"])
     assert "01-alpha.txt" in (rec / "report.md").read_text()

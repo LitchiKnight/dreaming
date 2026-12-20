@@ -917,3 +917,95 @@ def test_nightly_export_precheck_uses_projected_sizes_not_raw_jsonl(tmp_path):
     assert exported_file.stat().st_size == projected_size
     kb = int(round(projected_size / 1000.0))
     assert out.count(f"1 transcript, {kb:,} KB in all") == 2
+
+
+def test_nightly_failure_rolls_back_memory_keeps_last_run_and_retry_starts_clean(tmp_path):
+    transcripts = tmp_path / "transcripts"
+    first = make_transcript(transcripts, "01-first.txt", T1 - timedelta(hours=1))
+    def shared_cfg():
+        return make_config(
+            tmp_path,
+            transcripts=transcripts,
+            memory_dir=tmp_path / "memory-shared",
+            records_dir=tmp_path / "records",
+            versions_dir=tmp_path / "versions-shared",
+            nightly_state_file=tmp_path / "cache" / "nightly.json",
+            nightly_log_dir=tmp_path / "cache" / "nightly",
+            nightly_history_file=tmp_path / "cache" / "nightly_history.jsonl",
+            dashboard_html=tmp_path / "dashboard.html",
+            budget_usd=5,
+        )
+
+    cfg1 = shared_cfg()
+    code1, out1, err1, _, _ = success_run(
+        cfg1, Clock(T1), [first.resolve()], runner_names=["01-first.txt"]
+    )
+    assert code1 == 0, err1 + out1
+    memory = cfg1.memory_dir
+    assert (memory / "01-first.md").exists()
+    index_after_night1 = (memory / "_index.md").read_text()
+    state_path = Path(cfg1.nightly_state_file)
+    assert json.loads(state_path.read_text())["last_run"] == "2026-12-19T12:00:00Z"
+
+    # Night 2: analyzer writes 02-mod.md, organizer writes partial.md and fails -> exit 1.
+    t2 = T1 + timedelta(days=1)
+    mod = make_transcript(transcripts, "02-mod.txt", t2 - timedelta(hours=1))
+    cfg2 = shared_cfg()
+    script2 = build_script([str(mod.resolve())], cfg2.memory_dir)
+    runner2 = MemoryRunner(
+        cfg2.memory_dir,
+        ["02-mod.txt"],
+        organizer_fail=True,
+        extra_files={"partial.md": "partial\n"},
+    )
+    responses2 = happy_lead_responses(
+        script2, expected=1, processed=1, index_entries=2, organized=False, changes=[]
+    )
+    llm2 = ScriptedLLM(responses2, ledger=UsageLedger(cfg2.budget_usd))
+    out2, err2 = io.StringIO(), io.StringIO()
+    code2 = run_nightly(
+        cfg2,
+        now_fn=Clock(t2),
+        llm=llm2,
+        ledger=llm2.ledger,
+        thread_runner=runner2,
+        out=out2,
+        err=err2,
+    )
+    assert code2 == 1
+    # memory_store is back to the exact pre-night-2 state (added files removed)
+    assert (memory / "01-first.md").exists()
+    assert not (memory / "02-mod.md").exists()
+    assert not (memory / "partial.md").exists()
+    assert (memory / "_index.md").read_text() == index_after_night1
+    rec2 = latest_record_dir(cfg2)
+    report2 = json.loads((rec2 / "report.json").read_text())
+    assert report2["rollback"]["performed"] is True
+    assert "Rollback: performed" in out2.getvalue()
+    # nightly failure keeps last_run unchanged; the retry re-processes the same window
+    state2 = json.loads(state_path.read_text())
+    assert state2["last_run"] == "2026-12-19T12:00:00Z"
+    assert state2["last_status"] == "failed" and state2["last_exit_code"] == 1
+
+    # Night 3: retry succeeds from the same window and starts from the restored memory.
+    t3 = t2 + timedelta(days=1)
+    cfg3 = shared_cfg()
+    script3 = build_script([str(mod.resolve())], cfg3.memory_dir)
+    runner3 = MemoryRunner(cfg3.memory_dir, ["02-mod.txt"])
+    responses3 = happy_lead_responses(script3, expected=1, processed=1, index_entries=2)
+    llm3 = ScriptedLLM(responses3, ledger=UsageLedger(cfg3.budget_usd))
+    out3, err3 = io.StringIO(), io.StringIO()
+    code3 = run_nightly(
+        cfg3,
+        now_fn=Clock(t3),
+        llm=llm3,
+        ledger=llm3.ledger,
+        thread_runner=runner3,
+        out=out3,
+        err=err3,
+    )
+    out3, err3 = out3.getvalue(), err3.getvalue()
+    assert code3 == 0, err3 + out3
+    assert "2026-12-19T12:00:00Z (source: state)" in out3
+    assert (memory / "01-first.md").exists() and (memory / "02-mod.md").exists()
+    assert json.loads(state_path.read_text())["last_run"] == "2026-12-21T12:00:00Z"

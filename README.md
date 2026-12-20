@@ -172,8 +172,9 @@ python3 run_dream.py nightly --from claude-code --source ~/.claude/projects
 0 1 * * * cd /path/to/dreaming && /path/to/python3 run_dream.py nightly --from claude-code --source ~/.claude/projects --budget-usd 15 >> ~/.cache/dreaming/nightly/cron.log 2>&1
 ```
 
-- 状态与日志默认在 `~/.cache/dreaming/`；未成功时不会推进窗口，下一晚重试。失败尝试也可能已部分更新记忆、
-  重试会重新处理整个窗口并再次计费（可用 `versions` 查看/回滚），详见 [docs/implementation.md](docs/implementation.md)。
+- 状态与日志默认在 `~/.cache/dreaming/`；未成功时不会推进窗口，下一晚重试。exit 1 的致命失败会自动把
+  `memory_store/` 回滚到运行前状态并在版本库留痕（`report.json`/`report.md`/终端显示 rollback），exit 4 预算超限
+  保留已完成记忆不回滚；重试会重新处理整个窗口并再次计费，详见 [docs/implementation.md](docs/implementation.md)。
 - **内置导出的两阶段预算预检**：`nightly --from claude-code` 在导出前用与真实导出相同的 adapter/renderer 在内存中
   渲染将导出的 transcript，按投影文本大小预估（不再用原始 `.jsonl` 大小；超过 `--budget-usd` 会在创建任何 records/
   导出目录前 exit 4 停止），导出后再按实际纯文本 transcript 复算一次；可用
@@ -260,6 +261,9 @@ state `last_run`/24 小时窗口），详见 [docs/deployment.md](docs/deploymen
 - 费用为估算值（按价目表与峰谷时段），以 API 返回的 usage 与账单为准；并发在途请求可能带来少量预算超出。
 - 记忆与 workflow 质量取决于所配置模型的输出；报告会核对 `_index.md` 与实际文件并列出警告。
 - 输入上限单次 ≤500 个文件；单机单用户；不提供 Docker 镜像；`nightly` 用文件修改时间窗口；除 `claude-code` 外暂无其他导出来源。
+- analyzer/organizer 最终结果解析对常见格式问题容错，最多共 3 次尝试，并在同一 run 内对格式失败线程自动重试一次
+  （新会话、费用计入报告与预算）；仍失败则 exit 1 并自动回滚 `memory_store/`。exit 4 预算超限不回滚。截断 JSON
+  不会被补全；解析容错不覆盖任意畸形输出。
 - 更多限制（turn 上限、请求超时、redact 精确匹配边界、日志可能含摘录等）见 [docs/implementation.md](docs/implementation.md)。
 
 ## 文档

@@ -119,13 +119,21 @@ def test_analyzer_invalid_json_gets_one_correction_turn(setup):
 
 def test_analyzer_persistent_invalid_json_fails(setup):
     path = str(setup["transcript"])
-    responses = [chat_result(content="not json"), chat_result(content="still not json")]
+    responses = [
+        chat_result(content="not json"),
+        chat_result(content="still not json"),
+        chat_result(content="third time still not json"),
+    ]
     runner, llm = make_runner(setup, responses)
     outcome = runner.run_thread(agent="transcript-analyzer", brief=f"Analyze {path}", thread_id="t1")
     assert outcome.ok is False
+    assert outcome.failure_type == "result_format"
     assert "JSON object" in (outcome.reason or "")
-    assert "still not json" in (outcome.reason or "")
-    assert outcome.turns == 2
+    assert "third time still not json" in (outcome.reason or "")
+    assert outcome.turns == 3
+    assert len(llm.calls) == 3
+    snippet = (outcome.reason or "").split("final reply began:", 1)[1]
+    assert len(snippet.strip()) <= 202
 
 
 def test_analyzer_json_in_code_fence_or_with_prose_is_extracted(setup):
@@ -159,13 +167,18 @@ def test_organizer_returns_validated_shape_and_failure_on_bad_shape(setup):
     bad_responses = [
         chat_result(content='{"index_entries": true, "changes": []}'),
         chat_result(content='{"index_entries": true, "changes": []}'),
+        chat_result(content='{"index_entries": true, "changes": []}'),
     ]
     runner2, _ = make_runner(setup, bad_responses)
     bad = runner2.run_thread(agent="memory-organizer", brief="tidy", thread_id="t3")
     assert bad.ok is False
     assert "index_entries" in (bad.reason or "")
 
-    missing_changes = [chat_result(content='{"index_entries": 2}'), chat_result(content='{"index_entries": 2}')]
+    missing_changes = [
+        chat_result(content='{"index_entries": 2}'),
+        chat_result(content='{"index_entries": 2}'),
+        chat_result(content='{"index_entries": 2}'),
+    ]
     runner3, _ = make_runner(setup, missing_changes)
     bad2 = runner3.run_thread(agent="memory-organizer", brief="tidy", thread_id="t4")
     assert bad2.ok is False
@@ -235,3 +248,70 @@ def test_extract_json_object_picks_last_object():
     assert extract_json_object('prefix {"a": 1} middle {"b": {"c": 2}} end') == {"b": {"c": 2}}
     assert extract_json_object("no json here") is None
     assert extract_json_object('{"bad": }') is None
+
+
+def test_extract_json_object_tolerates_safe_malformations():
+    from dreaming.agents import _parse_analyzer_result, _parse_organizer_result
+
+    # Markdown fence + prose around the JSON object.
+    fenced = 'Here is the result:\n```json\n{"summary": "fenced"}\n```\nThanks!'
+    assert extract_json_object(fenced) == {"summary": "fenced"}
+    # Trailing commas before } / ].
+    assert extract_json_object('{"summary": "ok", "tags": ["a", "b",],}') == {
+        "summary": "ok",
+        "tags": ["a", "b"],
+    }
+    # Raw newline / tab / control characters inside strings are escaped safely.
+    raw_newline = '{"summary": "line one\nline two\tlast"}'
+    parsed = extract_json_object(raw_newline)
+    assert parsed == {"summary": "line one\nline two\tlast"}
+    raw_control = '{"summary": "bell \x07 here"}'
+    assert extract_json_object(raw_control) == {"summary": "bell \x07 here"}
+    # Invalid backslash escapes become literal backslashes.
+    bad_escape = '{"summary": "regex \\d+ in C:\\Users\\demo"}'
+    assert extract_json_object(bad_escape) == {
+        "summary": "regex \\d+ in C:\\Users\\demo"
+    }
+    # Nested object stays inside the last top-level object.
+    assert extract_json_object('{"a": 1} note {"summary": "x", "meta": {"k": 2}}') == {
+        "summary": "x",
+        "meta": {"k": 2},
+    }
+    # Truncated JSON is not completed/fabricated.
+    assert extract_json_object('{"summary": "cut off') is None
+    assert extract_json_object('{"summary": "x", "list": [1, 2') is None
+    # Missing or obviously empty required fields are rejected.
+    assert _parse_analyzer_result('{"other": "x"}')[0] is None
+    assert _parse_analyzer_result('{"summary": ""}')[0] is None
+    assert _parse_analyzer_result('{"summary": "   "}')[0] is None
+    assert _parse_organizer_result('{"index_entries": -1, "changes": []}')[0] is None
+    assert _parse_organizer_result('{"index_entries": 2, "changes": "not a list"}')[0] is None
+    ok, err = _parse_analyzer_result('Result:\n```\n{"summary": "repaired",}\n```')
+    assert err is None and ok == {"summary": "repaired"}
+
+
+def test_analyzer_repairs_malformed_final_reply_without_extra_turns(setup):
+    path = str(setup["transcript"])
+    text = 'Done:\n```json\n{"summary": "first line\nsecond line", "extra": [1, 2,],}\n```\nbye'
+    runner, llm = make_runner(setup, [chat_result(content=text)])
+    outcome = runner.run_thread(agent="transcript-analyzer", brief=f"Analyze {path}", thread_id="t1")
+    assert outcome.ok is True
+    assert outcome.result == {"summary": "first line\nsecond line"}
+    assert outcome.turns == 1
+    assert len(llm.calls) == 1
+
+
+def test_analyzer_gets_up_to_two_corrections_after_malformed_reply(setup):
+    path = str(setup["transcript"])
+    responses = [
+        chat_result(content='{"summary": "unterminated'),
+        chat_result(content='{"summary": ""}'),
+        chat_result(content='```json\n{"summary": "fixed on third try",}\n```'),
+    ]
+    runner, llm = make_runner(setup, responses)
+    outcome = runner.run_thread(agent="transcript-analyzer", brief=f"Analyze {path}", thread_id="t1")
+    assert outcome.ok is True
+    assert outcome.result == {"summary": "fixed on third try"}
+    assert outcome.turns == 3
+    assert len(llm.calls) == 3
+    assert "JSON object" in llm.calls[2]["messages"][-1]["content"]

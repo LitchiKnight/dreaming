@@ -173,14 +173,22 @@ launchctl bootout gui/$(id -u)/com.example.dreaming.nightly
   2. 启动一个全新的 Claude Code 会话，确认它能看到记忆索引（例如运行无工具的一次性会话让它复述索引里的第一个 slug；
      注意可能消耗极少量的会话额度）。
 
-## 6. 失败、重试与部分更新
+## 6. 失败、重试与回滚
 
 - `nightly` 任何非 0 退出都不会推进 `last_run`；状态文件记录 `last_attempt_at`、`last_status="failed"`、
   `last_exit_code`，日志仍写入 `~/.cache/dreaming/nightly/<UTC>.log`，下一次从同一 `since` 重试（期间新改的文件也会纳入）。
-- **失败尝试可能已经部分修改记忆**：analyzer/organizer 在运行中直接写入 `memory_store/`，版本库会捕获已发生的写入；
-  失败不会自动回滚。重试会重新处理窗口内全部候选，已成功的部分会再次分析并再次计费。
-  可使用 `run_dream.py versions list` / `versions restore <version-id> --yes` 查看或回滚；失败原因见
-  `records/<ts>/report.json`、`threads.json` 与 `nightly/<UTC>.log`。
+- **exit 1（致命失败）自动回滚**：运行以致命失败结束（analyzer/organizer 失败、lead/引擎失败、核对致命不一致、
+  lead JSON 无法解析等）时，`memory_store/` 自动恢复为本次运行开始前的状态（与 `records/<ts>/memory_before/` 快照
+  等价，包括文件增删与 `_index.md`），不会留下部分/不一致的记忆更新。版本库会记录 `pre-rollback` 与 `rollback`
+  快照（`versions list` 可见并带原因）；`records/<ts>/report.json` 的 `rollback` 字段、`report.md` 与终端摘要
+  明确显示已回滚到运行前状态；失败原因与 records 仍保留，便于排查。
+- **exit 4（预算超限）不回滚**：运行中达到预算而停止新请求时，已完成的分析记忆与快照保留（`rollback.performed=false`），
+  可按需手动 `versions restore`。因此预算超限偏保守但不会丢失已达到预算内的成果。
+- **重试会重新计费**：`nightly` 失败不推进 `last_run`，下一晚（或手动重试）会重新处理同一窗口并再次调用 LLM 计费；
+  自动回滚保证重试的记忆起点与失败前一致。同一 run 内，单个 analyzer/organizer 因最终 JSON 格式失败会先获得
+  纠错机会（共 3 次尝试），仍失败则自动以新会话重试该线程一次（只重跑失败线程，不重跑其他线程/lead，费用计入
+  报告与预算）；仍失败才 exit 1。失败原因、逐线程尝试记录见 `records/<ts>/report.json`、`threads.json` 与
+  `nightly/<UTC>.log`。
 - 首次窗口与候选按启动时刻向前 24 小时（首次）及文件 mtime 计算；`--dry-run` 与正式运行启动时间不同，
   候选会随窗口滑动而变化（例如某个刚滑出窗口的会话不再出现），这是预期行为。
 - `--since` 仅当次生效；回补更早时间时手动传入并在完成后确认状态已推进。

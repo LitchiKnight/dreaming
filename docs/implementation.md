@@ -185,11 +185,24 @@ python3 run_dream.py nightly --since 2026-12-01T00:00:00Z
   投影大小估算；导出后再按实际导出的 transcript 文件大小复算（详见 §8 与 [deployment.md](deployment.md)）。
 - **Nothing to distill**：无候选时不调 LLM、不建记忆/记录目录，打印
   `Nothing to distill: no transcript modified since <since>`，状态 `last_status="nothing"`、`last_run` 推进，exit 0。
-- **失败重试窗口与部分更新**：任何非 0（LLM/run 失败、预算超限、输入错误、导出失败、配置错误等）**不推进 `last_run`**，
+- **失败重试窗口与失败语义**：任何非 0（LLM/run 失败、预算超限、输入错误、导出失败、配置错误等）**不推进 `last_run`**，
   只记录 `last_attempt_at`、`last_status="failed"`、`last_exit_code`，下一晚从同一 `since` 重取（期间新改的文件也会纳入）。
-  失败尝试仍会写状态文件与日志，且**可能已经部分更新记忆**：analyzer/organizer 在运行中直接写 `memory_store/`，
-  版本库会捕获已发生的写入，失败时没有事务回滚；重试会重新处理窗口内全部候选（包括已成功的部分），会再次调用 LLM
-  并计费。需要回滚时用 `versions list` / `versions restore <id> --yes` 查看或恢复到失败前的版本。
+  - **exit 1（致命失败）自动回滚**：一次 run 以致命失败结束（analyzer/organizer 失败、lead/引擎失败、核对致命不一致、
+    lead JSON 解析失败等）时，`memory_store/` 自动恢复为本次运行开始前的状态（等价于 `records/<ts>/memory_before/`
+    快照，包括文件增删与 `_index.md`；若运行前记忆目录不存在则恢复为不存在），失败运行不留下部分/不一致的记忆更新。
+    版本库留痕：记录 `pre-rollback`（失败运行产生的状态）与 `rollback`（恢复后的状态）快照，`versions list` 可见，
+    reason 含失败原因与 run id。`report.json` 增 `rollback: {performed, reason, restored_from, files_restored,
+    files_removed, pre_rollback_version_id, version_id}`，`report.md` 与终端摘要明确显示回滚；失败原因与 records 保留。
+    回滚后状态稳定，下一晚重试从一致的记忆起点重新处理同一窗口（会再次调用 LLM 并计费）。
+  - **exit 4（预算超限）不回滚**：运行中达到预算停止新请求时保留已完成的记忆与快照（不自动回滚），
+    由用户决定是否 `versions restore` 回滚；`report.json` 的 `rollback.performed` 为 `false`。
+  - **最终结果容错与线程级重试**：analyzer/organizer 最终回复的 JSON 解析对常见格式问题容错（Markdown 代码块包裹、
+    JSON 前后说明文本、尾逗号、字符串内未转义换行/控制字符、无效反斜杠转义；截断 JSON 不补全，缺必需字段或空
+    `summary` 仍判失败）；解析失败会追加纠错提示，最多共 3 次尝试（初次 + 2 次纠错）。若仍以格式失败结束，引擎在
+    同一 run 内以**新会话**自动重试该线程一次（同一 role/brief/输入；不重跑其他线程、workflow 或 lead），
+    `threads.json`/report 记录 `attempts`、`retries` 与 `attempt_history`；所有尝试的 token/费用计入 `UsageLedger`、
+    报告与预算。重试成功则该线程成功、run 可正常完成；仍失败才标记失败并使 run exit 1（随后回滚）。网络/瞬时错误
+    仍沿用 LLM client 自身重试机制；最终仍失败时 reason 含最终回复开头 snippet（≤200 字符）。
   状态文件损坏/不可解析/缺 schema → 清晰报错 exit 2（不会静默当首次运行），提示删除或修复。
 - 有候选时复用完整 `run` 流程（预估闸门、动态 workflow、记忆快照、版本捕获）只处理候选子集；`records/<时间戳>/`
   额外写 `nightly.json`（`dreaming.nightly/v1`：`since`/`since_source`、候选/跳过、导出信息、result、退出码、状态文件路径）。
@@ -360,8 +373,8 @@ session 的规范纯文本 transcript **在内存中**渲染并取 UTF-8 字节�
 | `workflow_script.js` | 引擎实际收到的 workflow 脚本原文（重试时取计数的那次 run） |
 | `workflow_scripts.json` | 每次尝试启动的脚本与 run 元数据 |
 | `lead_printed_workflow.txt`、`lead_print_reply.txt` | lead 被要求逐字打印的 workflow 与完整回复 |
-| `threads.json` | 逐线程记录：agent、brief、输入 transcript、起止时间、状态、结果、失败原因、模型、turn/tool 次数、token 与估算费用、run_id |
-| `report.json`、`report.md` | 完整报告：生效配置、lead 汇总 JSON、引擎核对（analyzed / failures / structure / mismatches / fatal_mismatches / warnings）、脚本、organizer 结果、token 用量与费用、耗时、warnings、问题列表 |
+| `threads.json` | 逐线程记录：agent、brief、输入 transcript、起止时间、状态、结果、失败原因、模型、turn/tool 次数、token 与估算费用、run_id、`attempts`/`retries` 与 `attempt_history`（每次尝试的状态、原因、模型、turn/tool、token、费用） |
+| `report.json`、`report.md` | 完整报告：生效配置、lead 汇总 JSON、引擎核对（analyzed / failures / structure / mismatches / fatal_mismatches / warnings）、脚本、organizer 结果、token 用量与费用、耗时、warnings、问题列表、`rollback`（致命失败时 `{performed, reason, restored_from, ...}`；report.md/终端醒目显示是否已回滚到运行前状态） |
 | `memory_before/`、`memory_after/` | 运行前/后的记忆目录快照 |
 | `nightly.json` | 仅 `nightly` 有候选时：窗口 `since`/来源、候选与跳过、导出阶段信息、result、退出码、状态文件路径（`dreaming.nightly/v1`） |
 | `report.json` 新增段 | `estimate`（预跑估算分项/最贵文件/价期/预算对比）与 `versions`（本次捕获数量/首尾 id/清理数量） |
@@ -394,10 +407,10 @@ entries; structure checks passed, using actual 9”，`reconciliation` 中仍保
 | 码 | 含义 |
 | --- | --- |
 | 0 | 成功：lead JSON 可解析、所有 transcript 被 analyzer 成功分析、organizer 完成、核对无致命不一致（结构核对全通过时，仅自报 `index_entries` 与实际不一致会降级为非致命 warning，仍退出 0） |
-| 1 | 运行失败：analyzer 失败、organizer 未完成、lead 报 0 处理（重试一次后）、引擎 run 出错、lead JSON 无法解析、存在致命核对不一致（含结构不健康时的索引差异、lead 上报 `index_entries` ≠ organizer 返回、organized/failures/processed 不符）、未启动 run |
+| 1 | 运行失败：analyzer 失败、organizer 未完成、lead 报 0 处理（重试一次后）、引擎 run 出错、lead JSON 无法解析、存在致命核对不一致（含结构不健康时的索引差异、lead 上报 `index_entries` ≠ organizer 返回、organized/failures/processed 不符）、未启动 run。**自动回滚 `memory_store/` 到运行前状态并在版本库留痕**；records 与失败原因保留 |
 | 2 | 配置错误（缺 key、非法值、越界、CLI 用法错误） |
 | 3 | 输入校验错误（目录不存在、文件名不合规、无有效文件、超过 500 个文件；`context`/`reader` 记忆目录或 `_index.md` 缺失；`export` source 不存在；`versions` 找不到版本/文件/记忆目录）；`run` 不会创建记忆目录或记录 |
-| 4 | 预算超限：预估闸门（运行前估算 > `--budget-usd`，不创建任何文件、不调用 LLM；`nightly` 仍写状态/日志）或运行中估算费用达到 `--budget-usd`（停止新请求，保留已完成的记忆快照与记录） |
+| 4 | 预算超限：预估闸门（运行前估算 > `--budget-usd`，不创建任何文件、不调用 LLM；`nightly` 仍写状态/日志）或运行中估算费用达到 `--budget-usd`（停止新请求，**不回滚**，保留已完成的记忆快照与记录） |
 
 `status` 只读汇总命令始终退出 **0**（失败记录、缺失/损坏的数据只体现在输出与 `alerts`/`issues` 中），
 仅用法/配置错误（如 `--last` 超出 1–1000）退出 **2**；详见 [monitoring.md](monitoring.md)。
@@ -439,8 +452,11 @@ entries; structure checks passed, using actual 9”，`reconciliation` 中仍保
 - `nightly` 用文件 mtime 窗口（首次 24 小时）代替 cookbook 的 session 状态 API；运行期间被修改的文件会在下一晚再次纳入，
   由 analyzer 增量校验更新；`--since` 仅当次生效；首次窗口/候选随启动时间滑动（dry-run 与正式运行候选可能不同）；
   状态/日志默认在 `~/.cache/dreaming/`，日志与 `records/` 不会自动清理且可能含摘录，请定期清理旧目录。
-- 失败的运行没有事务回滚：analyzer/organizer 在运行中已写入 `memory_store/` 的变更与版本会保留，重试会重新处理整个窗口
-  （含已成功部分）并再次计费；可用 `versions list` / `versions restore` 回滚。
+- **失败与重试语义**：exit 1 的致命失败会自动把 `memory_store/` 回滚到运行前状态（版本库留 `pre-rollback`/`rollback`
+  快照，`report.json`/`report.md`/终端显示 rollback）；exit 4 预算超限保留已完成的记忆与快照（不回滚）。
+  nightly 失败不推进 `last_run`，下一晚重试会重新处理同一窗口并再次计费（回滚保证重试起点一致）。
+  最终结果解析失败最多共 3 次尝试，之后同一 run 内线程级以新会话自动重试一次（仅重跑该线程，尝试费用计入报告与预算）；
+  仍失败才 exit 1。截断 JSON 不会被补全或当作成功；解析容错无法覆盖任意畸形输出，依赖纠错、线程重试与下一晚/手动重试。
 - `nightly_history.jsonl` 只增不改、不自动清理（每晚一行极小）；`status`/看板内的运行时间统一为 UTC
   （与 `records/` 时间戳一致），而 crontab / Orca 自动化按本地时间调度，跨时区需自行换算。
 - `status` 只读（除 `--html` 写 `dashboard_html`）；损坏的 `report.json`/history/state/versions 行会被跳过

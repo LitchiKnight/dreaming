@@ -5,6 +5,7 @@ cleanup, records/report writing and exit codes."""
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import sys
@@ -19,10 +20,11 @@ from .agents import (
     ThreadOutcome,
     extract_json_object,
 )
-from .config import Config
+from .config import Config, redact_secret
 from .engine import RunResult, WorkflowEngine
 from .estimate import estimate_files, print_estimate
 from .filedb import MemoryStore
+from .fsutil import atomic_write_bytes
 from .lead import ASK_FOR_WORKFLOW, ASK_TO_RUN_AGAIN, LeadSession
 from .llm import BudgetExceededError, LLMClient, LLMError, UsageLedger
 from .pricing import is_peak
@@ -61,6 +63,77 @@ class TranscriptFile:
 
 def _iso(dt: datetime) -> str:
     return dt.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
+def restore_memory_from_snapshot(
+    snapshot_dir: Path | str, memory_dir: Path | str, *, existed_before: bool
+) -> dict[str, int]:
+    """Restore ``memory_dir`` to the exact file tree in ``snapshot_dir``.
+
+    Files not present in the snapshot are removed, files present are restored (or
+    rewritten only when their bytes differ), empty subdirectories are pruned, and if the
+    memory directory did not exist before the run (``existed_before`` is False) and is
+    empty afterwards the directory itself is removed too. Returns counts.
+    """
+    snapshot = Path(snapshot_dir)
+    target_root = Path(memory_dir)
+    wanted: dict[str, Path] = {}
+    if snapshot.is_dir():
+        for path in sorted(snapshot.rglob("*")):
+            if not path.is_file() or path.is_symlink():
+                continue
+            if path.name.startswith(".dreaming-"):
+                continue
+            wanted[path.relative_to(snapshot).as_posix()] = path
+    removed = 0
+    restored = 0
+    if target_root.exists():
+        for dirpath, dirnames, filenames in os.walk(target_root, topdown=False, followlinks=False):
+            dpath = Path(dirpath)
+            for name in filenames:
+                path = dpath / name
+                try:
+                    rel = path.relative_to(target_root).as_posix()
+                except ValueError:
+                    continue
+                if rel not in wanted:
+                    try:
+                        path.unlink()
+                        removed += 1
+                    except OSError:
+                        pass
+            for dirname in list(dirnames):
+                child = dpath / dirname
+                try:
+                    if child.is_dir() and not child.is_symlink() and not any(child.iterdir()):
+                        child.rmdir()
+                except OSError:
+                    pass
+    if wanted:
+        target_root.mkdir(parents=True, exist_ok=True)
+        for rel, source in wanted.items():
+            target = target_root / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                same = target.exists() and target.read_bytes() == source.read_bytes()
+            except OSError:
+                same = False
+            if same:
+                continue
+            data = source.read_bytes()
+            try:
+                mode = (target.stat().st_mode & 0o777) if target.exists() else (source.stat().st_mode & 0o777)
+            except OSError:
+                mode = 0o600
+            atomic_write_bytes(target, data, mode=mode)
+            restored += 1
+    if not existed_before and target_root.exists():
+        try:
+            if target_root.is_dir() and not any(target_root.iterdir()):
+                target_root.rmdir()
+        except OSError:
+            pass
+    return {"restored": restored, "removed": removed}
 
 
 # ---------------------------------------------------------------------------
@@ -465,13 +538,91 @@ class Orchestrator:
         self.records: RunRecords | None = None
         self.estimate: dict[str, Any] | None = None
         self.exit_code: int | None = None
+        self._rollback_ctx: dict[str, Any] | None = None
 
     def _new_records(self, started: datetime) -> RunRecords:
         if self._provided_records is not None:
             return self._provided_records
         return RunRecords(self.config.records_dir, started)
 
+    def _rollback_memory(self, reason_text: str) -> dict[str, Any]:
+        """Restore ``memory_store/`` to the pre-run snapshot after a fatal failure (exit 1).
+
+        Records a ``pre-rollback`` and a ``rollback`` snapshot in the version store
+        (audit trail, visible in ``versions list``) and returns the report's ``rollback``
+        section. Never raises.
+        """
+        ctx = self._rollback_ctx
+        if ctx is None:
+            return {"performed": False, "reason": None, "restored_from": None}
+        reason = " ".join(redact_secret(reason_text or "run failed (exit 1)", self.config.api_key).split())
+        if len(reason) > 500:
+            reason = reason[:497] + "..."
+        version_store = ctx["version_store"]
+        memory_dir = ctx["memory_dir"]
+        run_id = ctx["run_id"]
+        pre_id = None
+        rollback_id = None
+        error: str | None = None
+        try:
+            pre_rec = version_store.snapshot_tree(
+                memory_dir,
+                action="pre-rollback",
+                reason=f"memory state produced by failed run {run_id} before automatic rollback",
+                run_id=run_id,
+                agent="orchestrator",
+            )
+            pre_id = pre_rec.get("id")
+        except Exception as exc:  # noqa: BLE001 - rollback reporting must not raise
+            error = f"pre-rollback snapshot failed: {type(exc).__name__}: {exc}"
+        stats = {"restored": 0, "removed": 0}
+        restore_ok = True
+        try:
+            stats = restore_memory_from_snapshot(
+                ctx["snapshot"], memory_dir, existed_before=bool(ctx["existed_before"])
+            )
+        except Exception as exc:  # noqa: BLE001
+            restore_ok = False
+            message = f"restore failed: {type(exc).__name__}: {exc}"
+            error = f"{error}; {message}" if error else message
+        try:
+            rollback_rec = version_store.snapshot_tree(
+                memory_dir,
+                action="rollback",
+                reason=f"automatic rollback after failed run {run_id}: {reason}",
+                run_id=run_id,
+                agent="orchestrator",
+            )
+            rollback_id = rollback_rec.get("id")
+        except Exception as exc:  # noqa: BLE001
+            message = f"rollback snapshot failed: {type(exc).__name__}: {exc}"
+            error = f"{error}; {message}" if error else message
+        info: dict[str, Any] = {
+            "performed": restore_ok,
+            "reason": reason,
+            "restored_from": str(ctx["snapshot"]),
+            "files_restored": int(stats.get("restored", 0)),
+            "files_removed": int(stats.get("removed", 0)),
+            "pre_rollback_version_id": pre_id,
+            "version_id": rollback_id,
+        }
+        if error:
+            info["error"] = error
+        return info
+
     def run(self) -> int:
+        try:
+            return self._run_inner()
+        except BaseException:
+            if self._rollback_ctx is not None:
+                try:
+                    self._rollback_memory("unexpected exception during run")
+                except Exception:  # noqa: BLE001 - never mask the original exception
+                    pass
+                self._rollback_ctx = None
+            raise
+
+    def _run_inner(self) -> int:
         config = self.config
         out = self.out
         started = self._now()
@@ -522,6 +673,7 @@ class Orchestrator:
         records = self._new_records(started)
         self.records = records
         memory_dir = config.memory_dir
+        memory_dir_existed = memory_dir.exists()
         version_store = VersionStore(
             config.versions_dir,
             memory_dir=memory_dir,
@@ -535,6 +687,14 @@ class Orchestrator:
         files_before = len(store.memory_files_excluding_index()) + (1 if (memory_dir / "_index.md").exists() else 0)
         records.snapshot_memory("memory_before", memory_dir)
         memory_dir.mkdir(parents=True, exist_ok=True)
+        self._rollback_ctx = {
+            "records": records,
+            "memory_dir": memory_dir,
+            "existed_before": memory_dir_existed,
+            "version_store": version_store,
+            "run_id": records.run_id,
+            "snapshot": records.dir / "memory_before",
+        }
 
         inputs = [{"path": str(f.path), "name": f.name, "size": f.size} for f in files]
         total_bytes = sum(f.size for f in files)
@@ -811,6 +971,17 @@ class Orchestrator:
                 problems.append(f"could not ask lead to print the workflow: {workflow_print_error}")
             exit_code = EXIT_OK if not problems else EXIT_FAILURE
 
+        rollback_info: dict[str, Any] = {
+            "performed": False,
+            "reason": None,
+            "restored_from": None,
+        }
+        if exit_code == EXIT_FAILURE:
+            rollback_info = self._rollback_memory(
+                "; ".join(problems) if problems else "run failed (exit 1)"
+            )
+        self._rollback_ctx = None
+
         ended = self._now()
         duration = (ended - started).total_seconds()
         status = "success" if exit_code == EXIT_OK else ("budget_exceeded" if exit_code == EXIT_BUDGET else "failed")
@@ -905,6 +1076,7 @@ class Orchestrator:
             "usage": usage_snapshot,
             "warnings": warnings,
             "problems": problems,
+            "rollback": rollback_info,
         }
 
         records.write_json(

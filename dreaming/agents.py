@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -164,24 +165,157 @@ def validate_schema(value: Any, schema: Any, path: str = "$") -> str | None:
 # ---------------------------------------------------------------------------
 
 
+def _sanitize_json_fragment(text: str) -> str:
+    """Repair safe, mechanically verifiable JSON syntax problems in one object span.
+
+    - raw newline / carriage return / tab / other control characters inside strings are
+      escaped (``\\n``, ``\\r``, ``\\t``, ``\\u00XX``);
+    - backslash sequences that are not valid JSON escapes (for example ``\\d`` or a
+      Windows path) have their backslash escaped so they become literal backslashes;
+    - trailing commas before ``}`` or ``]`` are removed;
+    - valid escapes, string contents and structure are left untouched.
+    """
+    out: list[str] = []
+    index = 0
+    in_string = False
+    length = len(text)
+    while index < length:
+        ch = text[index]
+        if in_string:
+            if ch == "\\":
+                nxt = text[index + 1] if index + 1 < length else ""
+                if nxt in ('"', "\\", "/", "b", "f", "n", "r", "t"):
+                    out.append(ch)
+                    out.append(nxt)
+                    index += 2
+                    continue
+                if nxt == "u" and re.fullmatch(r"[0-9a-fA-F]{4}", text[index + 2 : index + 6]):
+                    out.append(text[index : index + 6])
+                    index += 6
+                    continue
+                # Invalid escape: keep the backslash as a literal backslash.
+                out.append("\\\\")
+                index += 1
+                continue
+            if ch == '"':
+                in_string = False
+                out.append(ch)
+                index += 1
+                continue
+            if ch == "\n":
+                out.append("\\n")
+                index += 1
+                continue
+            if ch == "\r":
+                out.append("\\r")
+                index += 1
+                continue
+            if ch == "\t":
+                out.append("\\t")
+                index += 1
+                continue
+            if ord(ch) < 0x20:
+                out.append(f"\\u{ord(ch):04x}")
+                index += 1
+                continue
+            out.append(ch)
+            index += 1
+            continue
+        if ch == '"':
+            in_string = True
+        out.append(ch)
+        index += 1
+    sanitized = "".join(out)
+
+    # Remove trailing commas before a closing brace/bracket (outside strings).
+    result: list[str] = []
+    in_string = False
+    escaped = False
+    index = 0
+    while index < len(sanitized):
+        ch = sanitized[index]
+        if in_string:
+            result.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            index += 1
+            continue
+        if ch == '"':
+            in_string = True
+            result.append(ch)
+            index += 1
+            continue
+        if ch == ",":
+            lookahead = index + 1
+            while lookahead < len(sanitized) and sanitized[lookahead] in " \t\r\n":
+                lookahead += 1
+            if lookahead < len(sanitized) and sanitized[lookahead] in "}]":
+                index += 1
+                continue
+        result.append(ch)
+        index += 1
+    return "".join(result)
+
+
+def _object_spans(text: str) -> list[tuple[int, int]]:
+    """Balanced ``{...}`` spans (quote-aware) in ``text``, ordered by start position."""
+    starts = [i for i, ch in enumerate(text) if ch == "{"]
+    spans: list[tuple[int, int]] = []
+    for start in starts:
+        depth = 0
+        in_string = False
+        escaped = False
+        end: int | None = None
+        for index in range(start, len(text)):
+            ch = text[index]
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif ch == "\\":
+                    escaped = True
+                elif ch == '"':
+                    in_string = False
+                continue
+            if ch == '"':
+                in_string = True
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    end = index + 1
+                    break
+        if end is not None:
+            spans.append((start, end))
+    return spans
+
+
 def extract_json_object(text: str | None) -> dict[str, Any] | None:
-    """The last top-level JSON object in ``text``, or None."""
-    decoder = json.JSONDecoder()
+    """The last top-level JSON object in ``text``, or None.
+
+    Tolerates Markdown code fences, prose around the object, trailing commas, raw
+    newlines/control characters inside strings and invalid backslash escapes (see
+    :func:`_sanitize_json_fragment`). Truncated/unbalanced JSON is not completed and
+    returns None; missing required fields are rejected by the result parsers.
+    """
+    text = (text or "").lstrip("\ufeff")
     found: dict[str, Any] | None = None
-    position = 0
-    text = text or ""
-    while True:
-        start = text.find("{", position)
-        if start == -1:
-            break
+    covered_until = -1
+    for start, end in _object_spans(text):
+        if start < covered_until:
+            continue
+        fragment = _sanitize_json_fragment(text[start:end])
         try:
-            value, end = decoder.raw_decode(text, start)
-        except json.JSONDecodeError:
-            position = start + 1
+            value = json.loads(fragment)
+        except (json.JSONDecodeError, ValueError):
             continue
         if isinstance(value, dict):
             found = value
-        position = end
+            covered_until = end
     return found
 
 
@@ -190,8 +324,8 @@ def _parse_analyzer_result(text: str) -> tuple[dict[str, Any] | None, str | None
     if obj is None:
         return None, "final reply did not contain a JSON object with a 'summary' field"
     summary = obj.get("summary")
-    if not isinstance(summary, str):
-        return None, "final JSON object is missing a string 'summary' field"
+    if not isinstance(summary, str) or not summary.strip():
+        return None, "final JSON object is missing a non-empty string 'summary' field"
     return {"summary": summary}, None
 
 
@@ -201,7 +335,7 @@ def _parse_organizer_result(text: str) -> tuple[dict[str, Any] | None, str | Non
         return None, "final reply did not contain a JSON object with 'index_entries' and 'changes'"
     index_entries = obj.get("index_entries")
     changes = obj.get("changes")
-    if not isinstance(index_entries, int) or isinstance(index_entries, bool):
+    if not isinstance(index_entries, int) or isinstance(index_entries, bool) or index_entries < 0:
         return None, "final JSON object is missing an integer 'index_entries' field"
     if not isinstance(changes, list) or not all(isinstance(c, str) for c in changes):
         return None, "final JSON object is missing a 'changes' array of strings"
@@ -224,6 +358,10 @@ class ThreadOutcome:
     tool_calls: int = 0
     input: str | None = None
     input_file: str | None = None
+    # Machine-readable failure class; "result_format" means the thread finished its
+    # work but its final reply could not be parsed/validated (retryable once by the
+    # engine in a fresh session).
+    failure_type: str | None = None
 
 
 class AgentRunner:
@@ -298,7 +436,7 @@ class AgentRunner:
             {"role": "system", "content": system},
             {"role": "user", "content": brief},
         ]
-        corrections_left = 1
+        corrections_left = 2  # up to 3 attempts total (initial reply + 2 corrections)
         tool_calls = 0
         max_turns = self.max_turns if self.max_turns is not None else (
             DEFAULT_ANALYZER_MAX_TURNS if is_analyzer else DEFAULT_ORGANIZER_MAX_TURNS
@@ -405,6 +543,7 @@ class AgentRunner:
                 turns=turn,
                 tool_calls=tool_calls,
                 usage=self._usage_for(thread_id),
+                failure_type="result_format",
                 **base,
             )
 

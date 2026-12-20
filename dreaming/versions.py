@@ -8,8 +8,9 @@ Layout under ``versions_dir``::
     lock               cross-process lock file (plus an in-process RLock)
 
 A version record is either a file operation (``kind="file"``) or a full-state snapshot
-(``kind="snapshot"``: baseline / pre-restore / restore / redact). The state represented
-by any version is the latest snapshot at or before it plus all later file operations.
+(``kind="snapshot"``: baseline / pre-restore / restore / redact / pre-rollback /
+rollback / checkpoint). The state represented by any version is the latest snapshot at
+or before it plus all later file operations.
 """
 
 from __future__ import annotations
@@ -42,7 +43,7 @@ EXIT_FAILURE = 1
 EXIT_CONFIG = 2
 EXIT_INPUT = 3
 
-SNAPSHOT_ACTIONS = {"baseline", "pre-restore", "restore", "redact", "checkpoint"}
+SNAPSHOT_ACTIONS = {"baseline", "pre-restore", "restore", "redact", "checkpoint", "pre-rollback", "rollback"}
 FILE_ACTIONS = {"create", "write", "edit", "delete"}
 
 _LOCKS_GUARD = threading.Lock()

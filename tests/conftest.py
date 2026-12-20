@@ -161,6 +161,7 @@ def _isolate_dreaming_paths(tmp_path, monkeypatch):
         "DREAMING_NIGHTLY_HISTORY_FILE": cache_dir / "nightly_history.jsonl",
         "DREAMING_USAGE_STATS_FILE": cache_dir / "memory_usage.json",
         "DREAMING_CONTEXT_RANKING": "enabled",
+        "DREAMING_CONTEXT_MAX_ENTRIES": "5",
     }
     for key, value in env_defaults.items():
         monkeypatch.setenv(key, str(value))

@@ -68,8 +68,9 @@ def build_context_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="dreaming context",
         description=(
-            "Build the deterministic memory context text (header + _index.md, bounded by "
-            "--max-chars) for injection into a consumer agent's system prompt. Offline."
+            "Build the deterministic memory context text (header + top memory index "
+            "entries, limited by --max-entries) for injection into a consumer agent's "
+            "system prompt. Offline."
         ),
     )
     _add_config_flags(parser, "context")

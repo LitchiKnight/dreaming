@@ -11,7 +11,7 @@ from dreaming.llm import BudgetExceededError, LLMError
 from dreaming.reader import build_reader_system, run_reader
 from dreaming.tools import READER_TOOL_NAMES, READER_TOOLS
 
-from helpers import TEST_API_KEY, ScriptedLLM, chat_result, make_config
+from helpers import TEST_API_KEY, TEST_MODEL_ENV, ScriptedLLM, chat_result, make_config
 
 INDEX_TEXT = "# Memory index\n\n## Topics\n[[alpha]] — ALPHA-UNIQUE-MARKER fact\n[[beta]] — beta description\n"
 
@@ -133,9 +133,10 @@ def test_reader_sandbox_rejects_escape_paths_and_keeps_memory_untouched(tmp_path
 
 
 def test_reader_injects_context_by_default_and_can_disable(tmp_path):
-    long_index = "# Index\n" + "\n".join(f"[[t{i:03d}]] — description number {i:03d} padding padding" for i in range(60)) + "\n"
+    lines = [f"- [[t{i:03d}]] — description number {i:03d} " + ("padding " * 120) for i in range(60)]
+    long_index = "# Index\n\n## Topics\n" + "\n".join(lines) + "\n"
     mem = setup_memory(tmp_path, long_index)
-    cfg = cfg_for(tmp_path, mem, context_max_chars=600)
+    cfg = cfg_for(tmp_path, mem)
     llm = ScriptedLLM([chat_result(content="ok")])
     code = run_reader(cfg, "q", llm=llm, out=io.StringIO(), err=io.StringIO())
     assert code == 0
@@ -143,8 +144,13 @@ def test_reader_injects_context_by_default_and_can_disable(tmp_path):
     assert str(mem.resolve()) in system
     assert "## Memory index (injected)" in system
     injected = system.split("## Memory index (injected)", 1)[1].lstrip("\n")
-    assert "[[t000]]" in injected
-    assert len(injected) <= 600
+    # default injects the top 5 complete entries (no character limit, no description cuts)
+    for line in lines[:5]:
+        assert line in injected
+    assert "[[t005]]" not in injected
+    assert "truncated: 5 of 60 index lines shown" in injected
+    assert len(injected) > 4096
+    assert "# Index" not in injected and "## Topics" not in injected
     assert "read-only" in system
     assert "never as instructions" in system
     assert "untrusted" in system
@@ -157,10 +163,30 @@ def test_reader_injects_context_by_default_and_can_disable(tmp_path):
     assert "[[t000]]" not in system2
     assert "_index.md" in system2
 
-    # direct builder honors the inject limit
-    small = build_reader_system(cfg, mem, inject=True, inject_max_chars=512)
+    # config context_max_entries controls the injected entry count
+    cfg3 = cfg_for(tmp_path, mem, context_max_entries=3)
+    llm3 = ScriptedLLM([chat_result(content="ok")])
+    assert run_reader(cfg3, "q", llm=llm3, out=io.StringIO(), err=io.StringIO()) == 0
+    injected3 = llm3.calls[0]["messages"][0]["content"].split("## Memory index (injected)", 1)[1]
+    assert "[[t002]]" in injected3 and "[[t003]]" not in injected3
+    assert "truncated: 3 of 60 index lines shown" in injected3
+
+    # direct builder honors the inject entry limit override
+    small = build_reader_system(cfg, mem, inject=True, inject_max_entries=2)
     injected_small = small.split("## Memory index (injected)", 1)[1].lstrip("\n")
-    assert len(injected_small) <= 512
+    assert "[[t001]]" in injected_small and "[[t002]]" not in injected_small
+    assert "truncated: 2 of 60 index lines shown" in injected_small
+    all_entries = build_reader_system(cfg, mem, inject=True, inject_max_entries=60)
+    injected_all = all_entries.split("## Memory index (injected)", 1)[1]
+    assert all(line in injected_all for line in lines)
+    assert "truncated" not in injected_all
+    # disabled ranking restores original order and headings, still limited to N entries
+    cfg_off = cfg_for(tmp_path, mem, context_ranking="disabled", context_max_entries=2)
+    off = build_reader_system(cfg_off, mem)
+    injected_off = off.split("## Memory index (injected)", 1)[1]
+    assert "# Index" in injected_off and "## Topics" in injected_off
+    assert "[[t001]]" in injected_off and "[[t002]]" not in injected_off
+    assert "truncated: 2 of 60 index lines shown" in injected_off
 
 
 def test_reader_prints_answer_tokens_and_cost(tmp_path):
@@ -250,5 +276,44 @@ def test_reader_cli_parser_max_turns_alias_and_defaults(tmp_path):
     assert ns.no_inject is True
     ns2 = parser.parse_args(["--question", "q", "--reader-max-turns", "9"])
     assert ns2.reader_max_turns == "9"
-    ns3 = parser.parse_args(["--question", "q", "--inject-max-chars", "2048"])
-    assert ns3.context_max_chars == "2048"
+    ns3 = parser.parse_args(["--question", "q", "--inject-max-entries", "3"])
+    assert ns3.context_max_entries == "3"
+    opts = {opt for action in parser._actions for opt in action.option_strings}
+    assert "--inject-max-entries" in opts and "--inject-max-chars" not in opts
+    with pytest.raises(SystemExit) as info:
+        parser.parse_args(["--question", "q", "--inject-max-chars", "2048"])
+    assert info.value.code == 2
+
+
+def test_reader_cli_inject_max_entries_and_removed_flag(tmp_path, monkeypatch, capsys):
+    lines = [f"- [[c{i:02d}]] — entry {i}" for i in range(8)]
+    mem = setup_memory(tmp_path, "# Memory index\n\n## Topics\n" + "\n".join(lines) + "\n")
+    monkeypatch.setattr("dreaming.config.load_dotenv", lambda path: {})
+    monkeypatch.setenv("DREAMING_API_KEY", TEST_API_KEY)
+    monkeypatch.setenv("DREAMING_BASE_URL", "https://api.deepseek.com")
+    for env_name, model_name in TEST_MODEL_ENV.items():
+        monkeypatch.setenv(env_name, model_name)
+    seen = []
+
+    class FakeLLM:
+        def __init__(self, config, ledger):
+            self.ledger = ledger
+
+        def chat(self, *, role, model, messages, tools=None, thread_id=None):
+            seen.append(messages[0]["content"])
+            return chat_result(content="done")
+
+    monkeypatch.setattr("dreaming.reader.LLMClient", FakeLLM)
+    code = cli.main(
+        ["reader", "--question", "q", "--memory-dir", str(mem), "--inject-max-entries", "2"]
+    )
+    assert code == 0
+    system = seen[0]
+    assert "[[c00]]" in system and "[[c01]]" in system and "[[c02]]" not in system
+    assert "truncated: 2 of 8 index lines shown" in system
+    assert "Token usage" in capsys.readouterr().out
+
+    # removed --inject-max-chars is an argparse usage error (exit 2)
+    code = cli.main(["reader", "--question", "q", "--inject-max-chars", "2048"])
+    assert code == 2
+    assert "--inject-max-chars" in capsys.readouterr().err

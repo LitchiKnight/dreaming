@@ -290,21 +290,21 @@ CONFIG_SPECS: tuple[ConfigSpec, ...] = (
         commands=("run", "nightly", "reader"),
     ),
     ConfigSpec(
-        key="context_max_chars",
+        key="context_max_entries",
         cli=None,
-        env="DREAMING_CONTEXT_MAX_CHARS",
+        env="DREAMING_CONTEXT_MAX_ENTRIES",
         kind="int",
-        default=4096,
-        range_text="512–1,000,000",
+        default=5,
+        range_text="1–500",
         description=(
-            "Maximum length in characters of the memory context text built by `context` "
-            "(`--max-chars`) and injected into the reader system prompt "
-            "(`--inject-max-chars`). The whole output always stays within the limit."
+            "Maximum number of memory entries in `context` output and `reader` default "
+            "injection, counted by `_index.md` `[[slug]] — description` entry lines; each "
+            "entry is output in full without truncating its description."
         ),
-        example="4096",
-        min_value=512,
-        max_value=1_000_000,
-        cli_by_command={"context": "--max-chars", "reader": "--inject-max-chars"},
+        example="5",
+        min_value=1,
+        max_value=500,
+        cli_by_command={"context": "--max-entries", "reader": "--inject-max-entries"},
     ),
     ConfigSpec(
         key="context_ranking",
@@ -316,8 +316,9 @@ CONFIG_SPECS: tuple[ConfigSpec, ...] = (
         description=(
             "Rank memory index entries in `context` output and `reader` injection by "
             "usage frequency plus structural importance (enabled), or keep the original "
-            "`_index.md` order and grouping byte-for-byte (disabled). `usage` still "
-            "works when disabled."
+            "`_index.md` order and grouping limited to the first `context_max_entries` "
+            "entries (disabled; byte-for-byte when the index fits). `usage` still works "
+            "when disabled."
         ),
         example="enabled",
         choices=("enabled", "disabled"),
@@ -526,7 +527,7 @@ class Config:
     run_timeout_minutes: int
     budget_usd: float
     thinking: str
-    context_max_chars: int = 4096
+    context_max_entries: int = 5
     context_ranking: str = "enabled"
     usage_stats_file: Path = field(
         default_factory=lambda: Path.home() / ".cache" / "dreaming" / "memory_usage.json"
@@ -720,7 +721,7 @@ def _parse_value(spec: ConfigSpec, raw: Any, source: str, project_root: Path, er
 
     if spec.kind == "int":
         if not re.fullmatch(r"[+-]?\d+", text):
-            errors.append(f"{label}: {raw!r} is not an integer.")
+            errors.append(f"{label}: {raw!r} is not an integer; must be {spec.range_text}.")
             return None
         value = int(text)
         return _check_range(spec, value, label, errors)
@@ -893,7 +894,7 @@ def resolve_config(
         run_timeout_minutes=values["run_timeout_minutes"],
         budget_usd=values["budget_usd"],
         thinking=values["thinking"],
-        context_max_chars=values["context_max_chars"],
+        context_max_entries=values["context_max_entries"],
         context_ranking=values["context_ranking"],
         usage_stats_file=values["usage_stats_file"],
         reader_model=values.get("reader_model"),

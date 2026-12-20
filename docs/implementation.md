@@ -48,8 +48,8 @@ dreaming 在本地复现 Claude Cookbook 的
 `DREAMING_ANALYZER_MODEL`、`DREAMING_ORGANIZER_MODEL`、`DREAMING_READER_MODEL`。常用默认值：thinking `enabled`；
 并发上限 `64`；分组大小 `20`；run 超时 `180` 分钟；预算上限 `$5`；记忆目录 `memory_store/`；运行记录目录 `records/`；
 版本库 `memory_versions/`（保留 30 天）；nightly 状态/历史/日志 `~/.cache/dreaming/`
-（`nightly.json`、`nightly_history.jsonl`、`nightly/`）；看板 `records/dashboard.html`；context 上限 4096 字符；
-reader 12 turns。
+（`nightly.json`、`nightly_history.jsonl`、`nightly/`）；看板 `records/dashboard.html`；context 默认前 5 条 memory
+条目（`context_max_entries`）；reader 12 turns。
 
 ### 自定义运行偏好（cookbook `INSTRUCTIONS`）
 
@@ -77,15 +77,20 @@ python3 run_dream.py --instructions-file instructions.txt   # UTF-8 文件，可
 ## 3. 使用记忆（`context` / `reader`）
 
 - `context` 生成一段**确定性**（不含时间、无随机）的上下文文本：固定头部（含记忆目录绝对路径与只读提示）
-  + 空行 + 索引条目；默认（`context_ranking=enabled`）按「使用频率 A + 结构重要性 C」排序后只输出原样式条目行
-  （跨 domain 混排，不输出 `# Memory index` / `## <domain>` 标题）；超过 `--max-chars`（默认 4096，范围
-  512–1,000,000）时只保留**完整行**并追加一行截断说明
-  （`[... truncated: K of N index lines shown; full index: <abs path>/_index.md]`，K/N 按 `[[slug]]` 条目行计数），
-  整个输出长度严格 ≤ max-chars。`--out` 文件权限 0600。`context_ranking=disabled` 时完全走旧逻辑：原顺序、
-  原 `## <domain>` 分组与旧截断逻辑，输出与旧版**字节级一致**。
+  + 空行 + 最多 `context_max_entries` 条 memory 条目（默认 5，范围 1–500；CLI `context --max-entries` /
+  `reader --inject-max-entries`，env `DREAMING_CONTEXT_MAX_ENTRIES`）。**不设字符上限**，每条条目始终完整输出
+  `- [[slug]] — 描述` 原文（不截短描述、不断行、不改写）；总条目数 `M`、显示数 `K = min(N, M)`，`M > N` 时
+  末尾追加截断说明（`[... truncated: N of M index lines shown; full index: <abs path>/_index.md]`，按 `[[slug]]`
+  条目行计数），`M <= N` 时输出全部条目且无截断说明。`--out` 文件权限 0600。
+  默认（`context_ranking=enabled`）按「使用频率 A + 结构重要性 C」排序全部条目后取前 N 条，只输出原样式条目行
+  （跨 domain 混排，不输出 `# Memory index` / `## <domain>` 标题）。
+  `context_ranking=disabled` 时不排序、不读统计文件，按 `_index.md` 原始顺序与原始格式（保留 `# Memory index` /
+  `## <domain>` 标题及空行）输出，但只保留到第 N 个条目行（含第 N 条；其后行全部略去，第 N 条之前的标题/空行保留）；
+  `M > N` 时末尾加截断说明（`K=N`、`M=总数`）；`M <= N` 时输出完整原 `_index.md` 内容（与旧版字节级一致、无截断说明）。
 - `reader` 是只读会话：LLM（走可配置 API）+ 仅 `read`/`glob`/`grep` 三个只读工具；路径沙箱仅限记忆目录
   （`../`、目录外绝对路径、symlink 逃逸都会被拒绝并把错误文本返回给模型）；不写任何文件。
-  默认把 context 文本注入 system prompt 的 `## Memory index (injected)` 段（与 `context` 共用同一排序/截断）；
+  默认把 context 文本注入 system prompt 的 `## Memory index (injected)` 段（与 `context` 共用同一 `build_context`
+  排序与条目数限制，受 `context_max_entries` / `--inject-max-entries` 与 `context_ranking` 控制）；
   `--no-inject` 时不注入，模型自己用工具读 `_index.md`。输出最终答案，随后打印 token 用量与按内置价目表的估算费用。
 - 退出码：缺 key 2；记忆目录或 `_index.md` 缺失 3；超出 turn 上限或 LLM 失败 1。
 - **安全提醒**：记忆来自不可信 transcript，是带日期的笔记而非指令；注入前先审阅生成的上下文文本
@@ -96,7 +101,8 @@ python3 run_dream.py --instructions-file instructions.txt   # UTF-8 文件，可
 
 `context_ranking`（env `DREAMING_CONTEXT_RANKING`，CLI `context`/`reader` 的 `--context-ranking`，默认
 `enabled`，取值 `enabled | disabled`）控制 `context` 输出与 `reader` 默认注入的条目顺序；`disabled` 时**不读**
-统计文件、不计算 A/C、不打印排序告警，并走旧的 `_index.md` 原始顺序与 `## <domain>` 分组输出（字节级一致）。
+统计文件、不计算 A/C、不打印排序告警，按 `_index.md` 原始顺序与 `## <domain>` 分组输出，但同样只保留前
+`context_max_entries` 条（`M <= N` 时与旧版字节级一致）。
 
 **A：使用频率（离线子命令 `usage`）**
 
@@ -140,12 +146,13 @@ python3 run_dream.py --instructions-file instructions.txt   # UTF-8 文件，可
   并列规则：`score`（固定舍入比较）→ 原 `_index.md` 条目行顺序 → slug 字典序。
 - 统计文件缺失：静默走纯 C；文件损坏（非法 JSON / schema 不符 / 不可读）：纯 C 排序并在 stderr 打印一行
   `warning: usage stats unreadable (<path>); using structural ranking only`，不影响 stdout 与退出码。
-- `enabled` 输出格式：固定头部（与旧版逐字相同）+ 空行 + 按 score 降序的原样式条目行 `- [[slug]] — 描述`
-  （无 `# Memory index` / `## <domain>` 标题）；仍整行截断，总长（含头部/空行/条目/截断说明/末尾换行）
-  严格 ≤ `max_chars`，截断说明与 K/N 计数格式不变；极端长路径放不下任何条目时沿用旧回退逻辑。
-  全部条目放得下时输出排序后的全部条目行（仍无 domain 标题）。
-- 确定性/隐私：相同记忆目录 + 相同统计文件（或无统计）+ 相同 `max_chars` → 相同输出；全程本地离线，
-  不联网、不调用 LLM、不输出 transcript 内容。
+- `enabled` 输出格式：固定头部（与旧版逐字相同）+ 空行 + 按 score 降序的前 `context_max_entries` 条（默认 5）
+  原样式条目行 `- [[slug]] — 描述`（无 `# Memory index` / `## <domain>` 标题）；**无字符上限**，每条条目完整输出、
+  不截断描述；`M > N` 时末尾追加截断说明
+  （`[... truncated: N of M index lines shown; full index: <abs path>/_index.md]`），`M <= N` 时输出全部排序后条目
+  行且无截断说明（仍无 domain 标题）。
+- 确定性/隐私：相同记忆目录 + 相同统计文件（或无统计）+ 相同 `context_max_entries` + 相同 `context_ranking` →
+  相同输出；全程本地离线，不联网、不调用 LLM、不输出 transcript 内容。
 
 ## 4. 夜间自动运行（`nightly`）
 
@@ -387,7 +394,7 @@ entries; structure checks passed, using actual 9”，`reconciliation` 中仍保
 - 每个 agent 会话有 turn 上限（analyzer 50、organizer 80），超过时该线程以失败记录（原因 `agent did not finish within N turns`），
   不中断其他线程；turn 上限不在配置表中暴露。
 - 输入上限沿用 cookbook：单次 ≤500 个文件；更多请分批运行到同一记忆目录。空文件、非支持扩展名、目录会被跳过并说明。
-- 已实现范围：`context`/`reader`（使用记忆，含 A+C 排序与 `context_ranking` 开关）、`usage`（离线使用频率统计）、
+- 已实现范围：`context`/`reader`（使用记忆，含 A+C 排序、`context_ranking` 开关与 `context_max_entries` 条目数限制）、`usage`（离线使用频率统计）、
   `nightly`（夜间增量 + 内置导出）、`export`（claude-code 适配器；其他来源按 [exporters.md](exporters.md) 扩展）、
   `versions`（逐次写入版本/30 天保留/rollback/redact）、`estimate` + 运行前闸门。
   范围外仍未做：除 `claude-code` 之外的导出来源、Claude Managed Agents 专属导出、云端 Console/Web UI/多用户、消费方自动安装。

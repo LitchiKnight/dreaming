@@ -47,7 +47,7 @@ def test_defaults(tmp_path):
     assert cfg.run_timeout_minutes == 180
     assert cfg.budget_usd == 5.0
     assert cfg.thinking == "enabled"
-    assert cfg.context_max_chars == 4096
+    assert cfg.context_max_entries == 5
     assert cfg.context_ranking == "enabled"
     assert cfg.usage_stats_file == (Path.home() / ".cache" / "dreaming" / "memory_usage.json")
     assert cfg.reader_model == "deepseek-flash"
@@ -169,6 +169,9 @@ EMPTY=
         ({"budget_usd": "inf"}, None, "finite"),
         ({"thinking": "maybe"}, None, "enabled | disabled"),
         ({"context_ranking": "maybe"}, None, "enabled | disabled"),
+        ({"context_max_entries": "0"}, None, "1–500"),
+        ({"context_max_entries": "501"}, None, "1–500"),
+        ({"context_max_entries": "abc"}, None, "1–500"),
     ],
 )
 def test_invalid_values_fail_with_clear_errors(tmp_path, cli, environ, needle):
@@ -333,12 +336,14 @@ def test_subcommand_parsers_expose_their_flags_and_aliases():
                 out.add(opt)
         return out
 
-    assert "--max-chars" in flags_of("context") and "--out" in flags_of("context")
+    assert "--max-entries" in flags_of("context") and "--out" in flags_of("context")
     assert "--context-ranking" in flags_of("context")
+    assert "--max-chars" not in flags_of("context")
     assert "--transcripts" not in flags_of("context")
     reader_flags = flags_of("reader")
     assert {"--question", "--reader-model", "--reader-max-turns", "--max-turns",
-            "--inject-max-chars", "--no-inject", "--context-ranking"} <= reader_flags
+            "--inject-max-entries", "--no-inject", "--context-ranking"} <= reader_flags
+    assert "--inject-max-chars" not in reader_flags
     usage_flags = flags_of("usage")
     assert {"--source", "--window-days", "--out"} <= usage_flags
     assert "--memory-dir" not in usage_flags
@@ -556,3 +561,109 @@ def test_node_bin_from_actual_dotenv_file(tmp_path):
     cfg = resolve_config(cli={}, environ={}, dotenv=None, project_root=tmp_path)
     assert cfg.node_bin == "/opt/homebrew/bin/node"
     assert cfg.sources["node_bin"] == "dotenv"
+
+
+def test_context_max_entries_config_default_range_precedence_and_old_env(tmp_path):
+    base_env = {
+        "DREAMING_API_KEY": TEST_API_KEY,
+        "DREAMING_BASE_URL": "https://api.deepseek.com",
+        **TEST_MODEL_ENV,
+    }
+
+    def resolve(cli_map=None, env_extra=None, dotenv=None):
+        env = dict(base_env)
+        env.update(env_extra or {})
+        return resolve_config(
+            cli=cli_map or {}, environ=env, dotenv=dotenv or {}, project_root=tmp_path
+        )
+
+    default = resolve()
+    assert default.context_max_entries == 5
+    assert default.sources["context_max_entries"] == "default"
+    assert default.display_dict()["context_max_entries"] == 5
+    assert resolve(env_extra={"DREAMING_CONTEXT_MAX_ENTRIES": "1"}).context_max_entries == 1
+    assert resolve(env_extra={"DREAMING_CONTEXT_MAX_ENTRIES": "500"}).context_max_entries == 500
+
+    dot = resolve(dotenv={"DREAMING_CONTEXT_MAX_ENTRIES": "7"})
+    assert dot.context_max_entries == 7 and dot.sources["context_max_entries"] == "dotenv"
+    env = resolve(
+        env_extra={"DREAMING_CONTEXT_MAX_ENTRIES": "8"},
+        dotenv={"DREAMING_CONTEXT_MAX_ENTRIES": "7"},
+    )
+    assert env.context_max_entries == 8 and env.sources["context_max_entries"] == "env"
+    cli_cfg = resolve(
+        cli_map={"context_max_entries": "9"},
+        env_extra={"DREAMING_CONTEXT_MAX_ENTRIES": "8"},
+        dotenv={"DREAMING_CONTEXT_MAX_ENTRIES": "7"},
+    )
+    assert cli_cfg.context_max_entries == 9 and cli_cfg.sources["context_max_entries"] == "cli"
+
+    for bad in ("0", "501", "-1", "abc"):
+        with pytest.raises(ConfigError) as info:
+            resolve(env_extra={"DREAMING_CONTEXT_MAX_ENTRIES": bad})
+        text = "\n".join(info.value.errors)
+        assert "DREAMING_CONTEXT_MAX_ENTRIES" in text and "1–500" in text
+
+    # The removed chars option is unknown to CONFIG_SPECS/Config; its old env var
+    # is silently ignored (even with an invalid value).
+    assert "context_max_chars" not in {spec.key for spec in CONFIG_SPECS}
+    assert not hasattr(default, "context_max_chars")
+    old_env = resolve(env_extra={"DREAMING_CONTEXT_MAX_CHARS": "not-a-number"})
+    assert old_env.context_max_entries == 5
+    assert old_env.sources["context_max_entries"] == "default"
+    old_dotenv = resolve(dotenv={"DREAMING_CONTEXT_MAX_CHARS": "0"})
+    assert old_dotenv.context_max_entries == 5
+
+
+def test_context_max_entries_cli_flags_and_removed_flags(tmp_path, monkeypatch, capsys):
+    ctx_parser = cli.build_parser("context")
+    ns = ctx_parser.parse_args(["--max-entries", "10"])
+    assert ns.context_max_entries == "10"
+    reader_parser = cli.build_parser("reader")
+    ns2 = reader_parser.parse_args(["--question", "q", "--inject-max-entries", "3"])
+    assert ns2.context_max_entries == "3"
+    for command, argv in (
+        ("context", ["--max-chars", "4096"]),
+        ("reader", ["--question", "q", "--inject-max-chars", "4096"]),
+    ):
+        parser = cli.build_parser(command)
+        with pytest.raises(SystemExit) as info:
+            parser.parse_args(argv)
+        assert info.value.code == 2
+        capsys.readouterr()
+
+    # Removed CLI flag is a usage error (exit 2) through cli.main too.
+    monkeypatch.delenv("DREAMING_API_KEY", raising=False)
+    assert cli.main(["context", "--max-chars", "4096"]) == 2
+    assert "--max-chars" in capsys.readouterr().err
+    assert cli.main(["reader", "--question", "q", "--inject-max-chars", "4096"]) == 2
+    assert "--inject-max-chars" in capsys.readouterr().err
+
+    # Invalid --max-entries exits 2 with range 1–500.
+    assert cli.main(["context", "--max-entries", "501"]) == 2
+    err = capsys.readouterr().err
+    assert "1–500" in err and "DREAMING_CONTEXT_MAX_ENTRIES" in err
+
+
+def test_context_max_chars_removed_from_docs_env_example_and_readme():
+    env_text = ENV_EXAMPLE.read_text(encoding="utf-8")
+    docs_text = DOCS.read_text(encoding="utf-8")
+    readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
+    impl = (PROJECT_ROOT / "docs" / "implementation.md").read_text(encoding="utf-8")
+    for needle in ("DREAMING_CONTEXT_MAX_CHARS", "context_max_chars", "--max-chars", "--inject-max-chars"):
+        assert needle not in env_text, needle
+        assert needle not in docs_text, needle
+    assert "DREAMING_CONTEXT_MAX_CHARS" not in readme
+    assert "--max-chars" not in readme
+    assert "--inject-max-chars" not in readme
+    assert "4096" not in readme
+    for needle in ("--max-chars", "--inject-max-chars", "max_chars", "4096"):
+        assert needle not in impl, needle
+    assert "DREAMING_CONTEXT_MAX_ENTRIES" in env_text
+    assert "# DREAMING_CONTEXT_MAX_ENTRIES=5" in env_text
+    assert "DREAMING_CONTEXT_MAX_ENTRIES" in docs_text
+    assert "context_max_entries" in docs_text
+    assert "--max-entries" in docs_text and "--inject-max-entries" in docs_text
+    assert "--max-entries" in readme and "--inject-max-entries" in readme
+    assert "context_max_entries" in impl and "1–500" in impl
+    assert "4096" not in docs_text

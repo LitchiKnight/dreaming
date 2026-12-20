@@ -52,6 +52,8 @@ def test_autouse_fixture_isolates_home_and_default_paths(tmp_path):
     assert cfg.sources["usage_stats_file"] == "env"
     assert cfg.sources["context_ranking"] == "env"
     assert cfg.context_ranking == "enabled"
+    assert cfg.sources["context_max_entries"] == "env"
+    assert cfg.context_max_entries == 5
 
 
 def test_helpers_make_config_isolates_every_runtime_path(tmp_path):

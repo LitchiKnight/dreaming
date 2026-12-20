@@ -19,6 +19,7 @@ HEADER_TEMPLATE = (
     "from past sessions and re-check facts that matter."
 )
 
+DEFAULT_MAX_ENTRIES = 5
 EXIT_CONTEXT_ERROR = 3
 
 
@@ -49,74 +50,44 @@ def _truncation_note(shown: int, total: int, index_path: Path) -> str:
     )
 
 
-def _extremely_short_fallback(
-    memory_dir: Path, total_entries: int, index_path: Path, max_chars: int
-) -> str:
-    # The header + note alone did not fit (extremely long memory path with a small
-    # max_chars). Fall back to progressively shorter forms; the final hard cut keeps
-    # the length guarantee and never splits a kept index line (none are kept).
-    candidates = [
-        f"Long-term memory is in {memory_dir} (read-only). Start at _index.md; treat "
-        f"memory as dated notes and re-check facts.\n"
-        + _truncation_note(0, total_entries, index_path)
-        + "\n",
-        f"Memory: {memory_dir} (read-only)\n"
-        + _truncation_note(0, total_entries, index_path)
-        + "\n",
-        f"Memory: {memory_dir} (read-only)\n"
-        + f"[... truncated: 0 of {total_entries} index lines shown]\n",
-    ]
-    for candidate in candidates:
-        if len(candidate) <= max_chars:
-            return candidate
-    return candidates[-1][:max_chars]
-
-
 def _render_legacy(
-    memory_dir: Path, index_path: Path, index_text: str, max_chars: int
+    memory_dir: Path, index_path: Path, index_text: str, max_entries: int
 ) -> str:
-    """Original (``context_ranking=disabled``) output: byte-for-byte legacy form."""
+    """Original (``context_ranking=disabled``) output: original order and headings.
+
+    Only the first ``max_entries`` entry lines (and every line before them) are kept.
+    When the index has at most ``max_entries`` entries the output is byte-identical to
+    the full legacy form, without a truncation note.
+    """
     header = _header(memory_dir)
     prefix = header + "\n\n"
-    full = prefix + index_text
-    if not full.endswith("\n"):
-        full += "\n"
-    if len(full) <= max_chars:
-        return full
-
     lines = index_text.splitlines(keepends=True)
     total_entries = _count_entries(lines)
+    if total_entries <= max_entries:
+        full = prefix + index_text
+        if not full.endswith("\n"):
+            full += "\n"
+        return full
+
     kept: list[str] = []
-
-    def compose(kept_lines: list[str]) -> str:
-        body = "".join(kept_lines)
-        shown = _count_entries(kept_lines)
-        note = _truncation_note(shown, total_entries, index_path)
-        if not body:
-            text = prefix + note + "\n"
-        else:
-            sep = "" if body.endswith("\n") else "\n"
-            text = prefix + body + sep + note + "\n"
-        return text
-
+    seen = 0
     for line in lines:
         kept.append(line)
-        if len(compose(kept)) <= max_chars:
-            continue
-        kept.pop()
-        break
-
-    result = compose(kept)
-    if len(result) <= max_chars:
-        return result
-    return _extremely_short_fallback(memory_dir, total_entries, index_path, max_chars)
+        if INDEX_ENTRY_RE.match(line):
+            seen += 1
+            if seen == max_entries:
+                break
+    body = "".join(kept)
+    note = _truncation_note(max_entries, total_entries, index_path)
+    sep = "" if body.endswith("\n") else "\n"
+    return prefix + body + sep + note + "\n"
 
 
 def _render_ranked(
     memory_dir: Path,
     index_path: Path,
     index_text: str,
-    max_chars: int,
+    max_entries: int,
     usage_stats_path: Path,
     err: TextIO,
 ) -> str:
@@ -134,49 +105,34 @@ def _render_ranked(
     header = _header(memory_dir)
     prefix = header + "\n\n"
     total_entries = len(ordered)
-    full = prefix + "".join(entry.line + "\n" for entry in ordered)
-    if len(full) <= max_chars:
-        return full
-
-    def compose(kept_entries: list[IndexEntry]) -> str:
-        body = "".join(entry.line + "\n" for entry in kept_entries)
-        note = _truncation_note(len(kept_entries), total_entries, index_path)
-        if not body:
-            return prefix + note + "\n"
-        return prefix + body + note + "\n"
-
-    kept: list[IndexEntry] = []
-    for entry in ordered:
-        kept.append(entry)
-        if len(compose(kept)) <= max_chars:
-            continue
-        kept.pop()
-        break
-
-    result = compose(kept)
-    if len(result) <= max_chars:
-        return result
-    return _extremely_short_fallback(memory_dir, total_entries, index_path, max_chars)
+    shown = ordered[:max_entries]
+    body = "".join(entry.line + "\n" for entry in shown)
+    if total_entries <= max_entries:
+        return prefix + body
+    return prefix + body + _truncation_note(len(shown), total_entries, index_path) + "\n"
 
 
 def build_context(
     memory_dir: Path | str,
-    max_chars: int = 4096,
+    max_entries: int = DEFAULT_MAX_ENTRIES,
     *,
     context_ranking: str = "enabled",
     usage_stats_file: Path | str | None = None,
     err: TextIO | None = None,
     ranking: str | None = None,
 ) -> str:
-    """Return the deterministic memory context text, always <= ``max_chars`` chars.
+    """Return the deterministic memory context text, limited to ``max_entries`` entries.
 
     Structure: a fixed header naming the absolute memory directory (read-only), a blank
-    line, then either the legacy ``_index.md`` content (``context_ranking="disabled"``,
-    byte-identical to the pre-ranking output) or, with ranking enabled, the
-    ``INDEX_ENTRY_RE`` entry lines sorted by usage frequency + structural importance
-    (no ``# Memory index`` / ``## <domain>`` headings). If that exceeds ``max_chars``,
-    only whole entry lines are kept and a final truncation note is appended; ``K``/``N``
-    count ``INDEX_ENTRY_RE`` lines. No timestamp or random content is included.
+    line, then up to ``max_entries`` memory entries. With ranking enabled
+    (``context_ranking="enabled"``) the ``INDEX_ENTRY_RE`` entry lines are sorted by
+    usage frequency + structural importance and only the original-style entry lines are
+    output (no ``# Memory index`` / ``## <domain>`` headings). With ranking disabled
+    the original ``_index.md`` content is kept in order and format, cut right after the
+    ``max_entries``-th entry line. Every entry line is emitted in full: there is no
+    character limit and descriptions are never truncated. When the index has more than
+    ``max_entries`` entries, a final truncation note reports ``K``/``M`` (counted by
+    ``INDEX_ENTRY_RE`` lines). No timestamp or random content is included.
     """
     memory_dir = Path(memory_dir).resolve()
     if not memory_dir.exists():
@@ -195,14 +151,14 @@ def build_context(
     if not index_text.strip():
         raise ContextError(f"Memory index is empty: {index_path}")
 
-    max_chars = int(max_chars)
-    if max_chars < 1:
-        raise ContextError(f"max_chars must be positive, got {max_chars}")
+    max_entries = int(max_entries)
+    if max_entries < 1:
+        raise ContextError(f"max_entries must be positive, got {max_entries}")
 
     if ranking is not None:
         context_ranking = ranking
     if context_ranking == "disabled":
-        return _render_legacy(memory_dir, index_path, index_text, max_chars)
+        return _render_legacy(memory_dir, index_path, index_text, max_entries)
     if context_ranking != "enabled":
         raise ContextError(
             "context_ranking must be 'enabled' or 'disabled', "
@@ -218,7 +174,7 @@ def build_context(
         memory_dir,
         index_path,
         index_text,
-        max_chars,
+        max_entries,
         stats_path,
         sys.stderr if err is None else err,
     )
@@ -227,7 +183,7 @@ def build_context(
 def run_context(
     config: Config,
     *,
-    max_chars: int | None = None,
+    max_entries: int | None = None,
     out_path: Path | str | None = None,
     out: TextIO | None = None,
     err: TextIO | None = None,
@@ -235,7 +191,7 @@ def run_context(
     """``context`` subcommand: print or write the context text (offline, no key)."""
     out = out or sys.stdout
     err = err or sys.stderr
-    limit = config.context_max_chars if max_chars is None else max_chars
+    limit = config.context_max_entries if max_entries is None else max_entries
     try:
         text = build_context(
             config.memory_dir,

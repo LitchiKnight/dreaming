@@ -42,8 +42,8 @@ left at its default. This page is the full reference; a test
 | run_timeout_minutes | --run-timeout-minutes | DREAMING_RUN_TIMEOUT_MINUTES | integer | 180 | 1–1440 | Timeout in minutes for one workflow run; on timeout the sandbox process is terminated and queued or running threads are cancelled. | 180 |
 | budget_usd | --budget-usd | DREAMING_BUDGET_USD | number | 5 | > 0 and ≤ 10000 | Estimated-cost ceiling in USD for the whole run (lead + all agent threads). No new LLM request is sent once the estimated cost reaches it. | 5 |
 | thinking | --thinking | DREAMING_THINKING | enum | enabled | enabled \| disabled | Thinking mode for every request (DeepSeek-style thinking parameter). With tools, reasoning_content is sent back with the assistant history; disabled lowers cost. | enabled |
-| context_max_chars | context: --max-chars; reader: --inject-max-chars | DREAMING_CONTEXT_MAX_CHARS | integer | 4096 | 512–1,000,000 | Maximum length in characters of the memory context text built by `context` (`--max-chars`) and injected into the reader system prompt (`--inject-max-chars`). The whole output always stays within the limit. | 4096 |
-| context_ranking | context: --context-ranking; reader: --context-ranking | DREAMING_CONTEXT_RANKING | enum | enabled | enabled \| disabled | Rank memory index entries in `context` output and `reader` injection by usage frequency plus structural importance (enabled), or keep the original `_index.md` order and grouping byte-for-byte (disabled). `usage` still works when disabled. | enabled |
+| context_max_entries | context: --max-entries; reader: --inject-max-entries | DREAMING_CONTEXT_MAX_ENTRIES | integer | 5 | 1–500 | Maximum number of memory entries in `context` output and `reader` default injection, counted by `_index.md` `[[slug]] — description` entry lines; each entry is output in full without truncating its description. | 5 |
+| context_ranking | context: --context-ranking; reader: --context-ranking | DREAMING_CONTEXT_RANKING | enum | enabled | enabled \| disabled | Rank memory index entries in `context` output and `reader` injection by usage frequency plus structural importance (enabled), or keep the original `_index.md` order and grouping limited to the first `context_max_entries` entries (disabled; byte-for-byte when the index fits). `usage` still works when disabled. | enabled |
 | usage_stats_file | — | DREAMING_USAGE_STATS_FILE | path | ~/.cache/dreaming/memory_usage.json | file path (written 0600, atomic) | Aggregated memory usage statistics written by `usage` and read by `context`/`reader` for usage-based ranking (only slugs, counts, weighted scores and timestamps; never transcript text). | ~/.cache/dreaming/memory_usage.json |
 | reader_model | --reader-model | DREAMING_READER_MODEL | string | — (required) | non-empty model name | Model for the read-only `reader` project-assistant session. Required for commands that call the LLM (`run`, `reader`, non-dry-run `nightly`) and for `estimate`; no default. | deepseek-flash |
 | reader_max_turns | --reader-max-turns | DREAMING_READER_MAX_TURNS | integer | 12 | 1–100 | Maximum model turns for the `reader` session (CLI alias: --max-turns); when the reader has not answered by then it fails with exit code 1. | 12 |
@@ -138,15 +138,20 @@ left at its default. This page is the full reference; a test
   unset) and the file path in `instructions_file` (empty string when unset or when the
   file was blank); terminal output and reports show only `<unset>` or `<set: N chars>`
   instead of dumping the text.
-- **context_max_chars**: shared by `context --max-chars` (limit for the printed context
-  text) and `reader --inject-max-chars` (limit for the injected `## Memory index (injected)`
-  section). The output is deterministic (no timestamps) and always at most this many
-  characters, including the header and truncation note; truncation keeps whole lines only.
+- **context_max_entries**: shared by `context --max-entries` (number of entries in the
+  printed context text) and `reader --inject-max-entries` (number of entries in the
+  injected `## Memory index (injected)` section). The output is deterministic (no
+  timestamps), has no character limit, and always emits each shown entry line in full
+  (`- [[slug]] — description`; descriptions are never truncated). Entries are counted by
+  `_index.md` entry lines: with `M` entries in the index and limit `N`, `K = min(N, M)`
+  entries are shown and `[... truncated: N of M index lines shown; full index: <path>]`
+  is appended only when `M > N`.
 - **context_ranking**: `enabled` (default) sorts the `context` output and the reader's
   injected index by usage frequency (A, from the usage stats file) plus structural
-  importance (C: inbound `[[slug]]` links and relative freshness). `disabled` restores the
-  legacy output byte-for-byte (original `_index.md` order and `## <domain>` headings,
-  original truncation) and neither reads the stats file nor computes A/C or prints ranking
+  importance (C: inbound `[[slug]]` links and relative freshness). `disabled` restores
+  the original `_index.md` order and `## <domain>` headings (limited to the first
+  `context_max_entries` entries; when the index fits, the output is byte-identical to the
+  legacy form) and neither reads the stats file nor computes A/C or prints ranking
   warnings; `usage` still runs independently.
 - **usage_stats_file**: aggregated usage statistics written by `usage` (0600, atomic,
   schema `dreaming.memory_usage/v1`). Only slugs, session counts, weighted scores and
@@ -204,9 +209,9 @@ left at its default. This page is the full reference; a test
   `--nightly-state-file`, `--nightly-log-dir`, `--nightly-history-file`,
   `--dashboard-html` plus its own `--last`, `--kind`, `--json`, `--html` (see the next
   table); `estimate` accepts `--transcripts` and
-  `--budget-usd`; `context` accepts `--memory-dir`, `--max-chars`, `--context-ranking`;
+  `--budget-usd`; `context` accepts `--memory-dir`, `--max-entries`, `--context-ranking`;
   `reader` accepts `--base-url`, `--memory-dir`, `--budget-usd`, `--thinking`,
-  `--reader-model`, `--reader-max-turns`, `--inject-max-chars`, `--context-ranking`;
+  `--reader-model`, `--reader-max-turns`, `--inject-max-entries`, `--context-ranking`;
   `usage` accepts `--source`, `--window-days`, `--out` (see the next table); `versions`
   accepts `--versions-dir`, `--version-retention-days`, `--memory-dir`, `--records-dir`.
 - **pre-run estimate gate**: before creating any record/memory directory or calling the
@@ -223,13 +228,14 @@ variables or `.env` entries):
 
 | Command | Option | Meaning |
 | --- | --- | --- |
-| `context` | `--max-chars N` | Context length limit in characters (maps to `context_max_chars`, default 4096). |
+| `context` | `--max-entries N` | Maximum number of memory entries shown (maps to `context_max_entries`, default 5, range 1–500); each entry is output in full. |
 | `context` | `--out FILE` | Write the context text to FILE atomically with mode 0600 instead of stdout. |
-| `context` / `reader` | `--context-ranking enabled\|disabled` | Ranking mode for context output / reader injection (maps to `context_ranking`, default `enabled`). `disabled` restores the legacy `_index.md` order and `## <domain>` grouping byte-for-byte. |
+| `context` / `reader` | `--context-ranking enabled\|disabled` | Ranking mode for context output / reader injection (maps to `context_ranking`, default `enabled`). `disabled` restores the original `_index.md` order and `## <domain>` grouping limited to the first `context_max_entries` entries (byte-for-byte when the index fits). |
 | `usage` | `--source DIR` | Session log directory searched recursively for `**/*.jsonl` (default `~/.claude/projects`; read-only). |
 | `usage` | `--window-days N` | Include only sessions whose last valid record time is within the last N days (integer 1–365, default 30). |
 | `usage` | `--out FILE` | Write the usage stats file to FILE (atomic, mode 0600; default `usage_stats_file` / `DREAMING_USAGE_STATS_FILE`). |
 | `reader` | `--question Q` | Required question for the reader (non-empty). |
+| `reader` | `--inject-max-entries N` | Maximum number of memory entries injected into the reader system prompt (maps to `context_max_entries`, default 5, range 1–500); each entry is injected in full. |
 | `reader` | `--max-turns N` | Alias of `--reader-max-turns`. |
 | `reader` | `--no-inject` | Do not inject the memory index context into the system prompt. |
 | `nightly` | `--since ISO` | Window start for this run only (not persisted; do not put it in crontab). |
@@ -359,9 +365,9 @@ python run_dream.py --run-timeout-minutes 30
 ### Use memory in a consumer agent (`context` / `reader`, offline)
 
 ```bash
-python run_dream.py context --max-chars 4096 > memory_context.txt
-python run_dream.py context --out /tmp/memory_context.txt
-DREAMING_CONTEXT_MAX_CHARS=2048 python run_dream.py reader --question "What do we know about tidewick?" --no-inject
+python run_dream.py context > memory_context.txt
+python run_dream.py context --max-entries 10 --out /tmp/memory_context.txt
+DREAMING_CONTEXT_MAX_ENTRIES=10 python run_dream.py reader --question "What do we know about tidewick?" --no-inject
 ```
 
 ### Rank context by usage frequency + structural importance (`usage`, offline)
@@ -370,8 +376,8 @@ DREAMING_CONTEXT_MAX_CHARS=2048 python run_dream.py reader --question "What do w
 # Aggregate local Claude Code session logs into ~/.cache/dreaming/memory_usage.json
 python run_dream.py usage
 python run_dream.py usage --source ~/.claude/projects --window-days 30 --out /tmp/memory_usage.json
-# Ranked context (default enabled); disable to get the byte-identical legacy output
-python run_dream.py context --max-chars 4096
+# Ranked context (default enabled, top 5 complete entries); disable for original order/headings
+python run_dream.py context
 python run_dream.py context --context-ranking disabled
 # or in .env: DREAMING_CONTEXT_RANKING=disabled
 ```
@@ -443,7 +449,7 @@ DREAMING_READER_MODEL=deepseek-flash
 # DREAMING_GROUP_SIZE=20
 # DREAMING_THINKING=enabled
 # DREAMING_NODE_BIN=/opt/homebrew/bin/node
-# DREAMING_CONTEXT_MAX_CHARS=4096
+# DREAMING_CONTEXT_MAX_ENTRIES=5
 # DREAMING_CONTEXT_RANKING=enabled
 # DREAMING_USAGE_STATS_FILE=~/.cache/dreaming/memory_usage.json
 # DREAMING_READER_MAX_TURNS=12

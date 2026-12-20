@@ -45,19 +45,23 @@ def build_reader_system(
     memory_dir: Path | str | None = None,
     *,
     inject: bool = True,
-    inject_max_chars: int | None = None,
+    inject_max_entries: int | None = None,
     err: TextIO | None = None,
 ) -> str:
     """Build the reader system prompt; optionally inject the memory context text.
 
-    The injected section is ``build_context(memory_dir, inject_max_chars, ...)``, whose
-    length is already bounded by the limit (and therefore by ``context_max_chars``) and
-    which honors ``config.context_ranking`` / ``config.usage_stats_file``.
+    The injected section is ``build_context(memory_dir, inject_max_entries, ...)``,
+    limited to at most ``context_max_entries`` complete memory entries and honoring
+    ``config.context_ranking`` / ``config.usage_stats_file``.
     """
     memory_dir = Path(memory_dir if memory_dir is not None else config.memory_dir).resolve()
     parts = [READER_BASE_PROMPT.format(memory_dir=memory_dir)]
     if inject:
-        limit = config.context_max_chars if inject_max_chars is None else int(inject_max_chars)
+        limit = (
+            config.context_max_entries
+            if inject_max_entries is None
+            else int(inject_max_entries)
+        )
         context_text = build_context(
             memory_dir,
             limit,
@@ -102,7 +106,7 @@ def run_reader(
     ledger: UsageLedger | None = None,
     inject: bool = True,
     max_turns: int | None = None,
-    inject_max_chars: int | None = None,
+    inject_max_entries: int | None = None,
     out: TextIO | None = None,
     err: TextIO | None = None,
 ) -> int:
@@ -132,7 +136,7 @@ def run_reader(
             config,
             memory_dir,
             inject=inject,
-            inject_max_chars=inject_max_chars,
+            inject_max_entries=inject_max_entries,
             err=err,
         )
     except ContextError as exc:

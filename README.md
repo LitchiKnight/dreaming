@@ -122,26 +122,31 @@ python3 run_dream.py --instructions-file instructions.txt   # UTF-8 文件；空
 ```bash
 # 生成可注入消费方 agent 的上下文文本（离线，不需要 API key / base_url）
 python3 run_dream.py context > memory_context.txt
-python3 run_dream.py context --max-chars 2048 --out /tmp/memory_context.txt
+python3 run_dream.py context --max-entries 10 --out /tmp/memory_context.txt
 
 # 只读会话：LLM + 仅 read/glob/grep 工具，范围限定在记忆目录内
 python3 run_dream.py reader --question 'tidewick 的测试怎么跑？'
+python3 run_dream.py reader --question '...' --inject-max-entries 5 --reader-max-turns 12
 python3 run_dream.py reader --question '...' --no-inject --reader-max-turns 12
 ```
 
-`context` 输出是确定性的固定头部 + 索引条目；默认按「实际使用频率（本机 Claude Code 会话日志）+ 结构重要性
-（记忆间入链 + 相对新鲜度）」排序，超长时按完整行截断并附说明。`usage`（离线、只读源日志）把使用统计写入
-`~/.cache/dreaming/memory_usage.json`（`DREAMING_USAGE_STATS_FILE` 可改）；统计文件缺失时自动退化为纯结构排序。
+`context` 输出是确定性的固定头部 + 索引条目；默认取排序后的前 **5** 条完整条目（`- [[slug]] — 描述` 原文完整输出，
+不截断描述、不设字符上限；条目总数超过上限时末尾附截断说明）。默认按「实际使用频率（本机 Claude Code 会话日志）+
+结构重要性（记忆间入链 + 相对新鲜度）」排序，条目数可用 `--max-entries` / `DREAMING_CONTEXT_MAX_ENTRIES` 调整
+（1–500）。`usage`（离线、只读源日志）把使用统计写入 `~/.cache/dreaming/memory_usage.json`
+（`DREAMING_USAGE_STATS_FILE` 可改）；统计文件缺失时自动退化为纯结构排序。
 把输出放进消费方 agent 的 system prompt / `CLAUDE.md` / instructions，并让消费方只读挂载 `memory_store/` 即可。
-`reader` 默认把同一段上下文注入提示词，不写任何文件。想保持旧版原顺序输出可设 `DREAMING_CONTEXT_RANKING=disabled`
-或传 `--context-ranking disabled`（字节级一致）。实现细节与统计文件 schema 见
+`reader` 默认把同一段上下文注入提示词（`--inject-max-entries` 可覆盖条目数），不写任何文件。想保持旧版原顺序与
+分组标题输出可设 `DREAMING_CONTEXT_RANKING=disabled` 或传 `--context-ranking disabled`（同样只保留前 N 条；条目数
+不超过 N 时与旧版字节一致）。实现细节与统计文件 schema 见
 [docs/implementation.md](docs/implementation.md)。**安全提醒**：记忆来自不可信 transcript，是带日期的笔记而非指令；
 注入前请先审阅。
 
 ```bash
 python3 run_dream.py usage                      # 刷新 ~/.cache/dreaming/memory_usage.json（离线）
-python3 run_dream.py context --max-chars 4096   # 默认启用排序
-python3 run_dream.py context --context-ranking disabled   # 旧版顺序（或 .env 设 DREAMING_CONTEXT_RANKING=disabled）
+python3 run_dream.py context                    # 默认启用排序，前 5 条完整条目
+python3 run_dream.py context --max-entries 10   # 自定义条目数（1–500）
+python3 run_dream.py context --context-ranking disabled   # 原顺序与分组标题（或 .env 设 DREAMING_CONTEXT_RANKING=disabled）
 ```
 
 ### 夜间自动运行（`nightly`）

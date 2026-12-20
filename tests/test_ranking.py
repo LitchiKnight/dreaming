@@ -196,7 +196,7 @@ def test_ties_keep_original_index_order(tmp_path):
     ranked = rank_entries(entries, mem)
     # all C scores are 0 (no memory files): original order is kept, not slug sort
     assert [entry.slug for entry in ranked] == ["zeta", "alpha", "middle"]
-    text = build_context(mem, 4096)
+    text = build_context(mem)
     assert slugs_in_output(text) == ["zeta", "alpha", "middle"]
 
 
@@ -220,7 +220,7 @@ def test_high_frequency_entry_before_hub_and_zero_usage_sorted_by_c(tmp_path):
         mtimes={"leaf": BASE, "new": BASE, "hub": BASE, "hot": BASE, "ref1": BASE, "ref2": BASE},
     )
     stats = write_stats(tmp_path / "usage.json", {"hot": 10.0})
-    text = build_context(mem, 4096, usage_stats_file=stats)
+    text = build_context(mem, usage_stats_file=stats)
     # hot: 0.7*1 + 0.3*c_low; hub: 0.3*1; leaf/new: 0.3*c_low (tie -> original order)
     assert slugs_in_output(text) == ["hot", "hub", "leaf", "new"]
 
@@ -238,7 +238,7 @@ def test_no_stats_file_pure_c_and_silent(tmp_path):
     )
     err = io.StringIO()
     missing = tmp_path / "does-not-exist" / "usage.json"
-    text = build_context(mem, 4096, usage_stats_file=missing, err=err)
+    text = build_context(mem, usage_stats_file=missing, err=err)
     assert slugs_in_output(text) == ["hub", "leaf"]
     assert err.getvalue() == ""
 
@@ -265,7 +265,7 @@ def test_corrupt_stats_falls_back_to_c_with_one_stderr_warning(tmp_path, payload
     bad = tmp_path / "usage.json"
     bad.write_text(payload, encoding="utf-8")
     err = io.StringIO()
-    text = build_context(mem, 4096, usage_stats_file=bad, err=err)
+    text = build_context(mem, usage_stats_file=bad, err=err)
     assert slugs_in_output(text) == ["hub", "leaf"]
     lines = err.getvalue().splitlines()
     assert len(lines) == 1
@@ -283,19 +283,19 @@ def test_stats_with_no_positive_usage_or_stale_slugs_is_pure_c(tmp_path):
     )
     zero = write_stats(tmp_path / "zero.json", {"hub": 0.0})
     err = io.StringIO()
-    assert slugs_in_output(build_context(mem, 4096, usage_stats_file=zero, err=err)) == ["hub", "leaf"]
+    assert slugs_in_output(build_context(mem, usage_stats_file=zero, err=err)) == ["hub", "leaf"]
     assert err.getvalue() == ""
 
     stale = write_stats(tmp_path / "stale.json", {"removed-slug": 99.0, "hub": 0.0})
     err2 = io.StringIO()
-    text = build_context(mem, 4096, usage_stats_file=stale, err=err2)
+    text = build_context(mem, usage_stats_file=stale, err=err2)
     assert slugs_in_output(text) == ["hub", "leaf"]
     assert "removed-slug" not in text
     assert err2.getvalue() == ""
 
     # stale high score must not distort normalization: hub has the only positive current A
     only_stale = write_stats(tmp_path / "stale2.json", {"removed-slug": 99.0})
-    assert slugs_in_output(build_context(mem, 4096, usage_stats_file=only_stale)) == ["hub", "leaf"]
+    assert slugs_in_output(build_context(mem, usage_stats_file=only_stale)) == ["hub", "leaf"]
 
 
 def test_slugs_absent_from_stats_are_kept_with_zero_usage(tmp_path):
@@ -306,7 +306,7 @@ def test_slugs_absent_from_stats_are_kept_with_zero_usage(tmp_path):
         mtimes={"alpha": BASE, "beta": BASE - 10 * DAY, "gamma": BASE - 20 * DAY},
     )
     stats = write_stats(tmp_path / "usage.json", {"gamma": 5.0})
-    order = slugs_in_output(build_context(mem, 4096, usage_stats_file=stats))
+    order = slugs_in_output(build_context(mem, usage_stats_file=stats))
     assert set(order) == {"alpha", "beta", "gamma"}
     assert order[0] == "gamma"  # high usage beats fresher alpha
     assert order[1:] == ["alpha", "beta"]  # zero usage sorted by C (freshness)
@@ -324,10 +324,10 @@ def test_context_does_not_recompute_decay_or_use_clock(tmp_path):
         {"a": {"weighted": 0.1, "last_used": "2026-12-20T00:00:00Z"}},
         generated_at="2026-12-20T00:00:00Z",
     )
-    out1 = build_context(mem, 4096, usage_stats_file=first)
-    out2 = build_context(mem, 4096, usage_stats_file=second)
+    out1 = build_context(mem, usage_stats_file=first)
+    out2 = build_context(mem, usage_stats_file=second)
     assert out1 == out2
-    assert build_context(mem, 4096, usage_stats_file=first) == out1
+    assert build_context(mem, usage_stats_file=first) == out1
     assert slugs_in_output(out1)[0] == "a"
 
 
@@ -343,7 +343,7 @@ def test_enabled_output_full_fit_sorted_entries_without_domain_headings(tmp_path
         files={"alpha": "a\n", "beta": "b\n", "gamma": "c\n"},
         mtimes={"alpha": BASE, "beta": BASE - DAY, "gamma": BASE},
     )
-    text = build_context(mem, 4096)
+    text = build_context(mem)
     abs_mem = mem.resolve()
     assert text.startswith(HEADER_TEMPLATE.format(memory_dir=abs_mem) + "\n\n")
     assert "# Memory index" not in text
@@ -357,17 +357,16 @@ def test_enabled_output_full_fit_sorted_entries_without_domain_headings(tmp_path
     )
 
 
-def test_enabled_truncation_whole_lines_length_and_k_n(tmp_path):
+def test_enabled_truncation_whole_lines_k_n_and_max_entries(tmp_path):
     entries = [(f"topic-{i:03d}", f"a fairly long description of topic number {i:03d}") for i in range(60)]
     mem = make_memory(tmp_path, entries)
-    max_chars = 700
-    text = build_context(mem, max_chars)
-    assert len(text) <= max_chars
+    text = build_context(mem, 5)
     assert "# Memory index" not in text and "## Topics" not in text
     lines = text.splitlines()
     body = lines[2:]
     assert body and body[-1].startswith("[... truncated: ")
     kept = body[:-1]
+    assert len(kept) == 5
     index_lines = set((mem / "_index.md").read_text(encoding="utf-8").splitlines())
     for line in kept:
         assert line in index_lines
@@ -376,35 +375,62 @@ def test_enabled_truncation_whole_lines_length_and_k_n(tmp_path):
     assert match
     shown, total = int(match.group(1)), int(match.group(2))
     assert total == 60
-    assert shown == len(kept)
-    assert 0 < shown < total
+    assert shown == len(kept) == 5
     assert f"full index: {(mem / '_index.md').resolve()}]" in body[-1]
+    assert slugs_in_output(text) == [slug for slug, _ in entries[:5]]
 
-    # larger limit fits everything sorted, without a truncation note
-    bigger = build_context(mem, 20000)
-    assert len(bigger) <= 20000 and "truncated:" not in bigger
+    # a limit at or above the entry count outputs everything, without a note
+    full = build_context(mem, 60)
+    assert "truncated:" not in full
+    assert slugs_in_output(full) == [slug for slug, _ in entries]
+    bigger = build_context(mem, 500)
+    assert "truncated:" not in bigger
     assert slugs_in_output(bigger) == [slug for slug, _ in entries]
 
 
-def test_enabled_extreme_long_path_fallback(tmp_path):
+def test_enabled_default_five_ranked_complete_entries_no_char_limit(tmp_path):
+    entries = [(f"topic-{i:03d}", "long description " + ("y" * 1000)) for i in range(8)]
+    mem = make_memory(tmp_path, entries)
+    stats = write_stats(tmp_path / "usage.json", {"topic-007": 10.0})
+    text = build_context(mem, usage_stats_file=stats)
+    # usage boosts topic-007 to the top; remaining ties keep original index order
+    assert slugs_in_output(text) == [
+        "topic-007",
+        "topic-000",
+        "topic-001",
+        "topic-002",
+        "topic-003",
+    ]
+    # the five complete entries far exceed 4096 chars and are not truncated
+    assert len(text) > 4096
+    index_lines = (mem / "_index.md").read_text(encoding="utf-8").splitlines()
+    body = text.split("\n\n", 1)[1].splitlines()
+    assert body[:-1] == [next(line for line in index_lines if f"[[{slug}]]" in line) for slug in slugs_in_output(text)]
+    assert body[-1] == (
+        f"[... truncated: 5 of 8 index lines shown; "
+        f"full index: {(mem / '_index.md').resolve()}]"
+    )
+
+
+def test_enabled_long_path_without_char_limit(tmp_path):
     deep = tmp_path
     for i in range(3):
         deep = deep / (f"very-long-directory-name-segment-{i}-" + "a" * 70)
     deep.mkdir(parents=True)
-    (deep / "_index.md").write_text("# Index\n[[a]] — one\n" + "x" * 2000 + "\n", encoding="utf-8")
-    text = build_context(deep, 512)
-    assert len(text) <= 512
-    assert "truncated" in text
-    assert "Index" in text or "Memory" in text
+    long_entry = "- [[a]] — " + ("x" * 2000)
+    (deep / "_index.md").write_text("# Index\n" + long_entry + "\n- [[b]] — two\n", encoding="utf-8")
+    text = build_context(deep, 1)
+    assert long_entry in text
+    assert "truncated: 1 of 2 index lines shown" in text
+    assert "[[b]]" not in text
 
 
 def test_enabled_index_without_entries(tmp_path):
     mem = tmp_path / "mem"
     mem.mkdir()
     (mem / "_index.md").write_text("# Memory index\n\n## Empty\n", encoding="utf-8")
-    text = build_context(mem, 512)
-    assert len(text) <= 512
-    assert text.startswith(HEADER_TEMPLATE.format(memory_dir=mem.resolve()) + "\n\n")
+    text = build_context(mem)
+    assert text == HEADER_TEMPLATE.format(memory_dir=mem.resolve()) + "\n\n"
 
 
 # ---------------------------------------------------------------------------
@@ -423,7 +449,7 @@ def test_disabled_ignores_stats_and_warning_and_matches_legacy_bytes(tmp_path):
     bad = tmp_path / "usage.json"
     bad.write_text("{broken", encoding="utf-8")
     err = io.StringIO()
-    text = build_context(mem, 4096, context_ranking="disabled", usage_stats_file=bad, err=err)
+    text = build_context(mem, context_ranking="disabled", usage_stats_file=bad, err=err)
     assert text == expected
     assert err.getvalue() == ""
     assert "# Memory index" in text and "## Topics" in text
@@ -483,24 +509,24 @@ def test_context_cli_and_env_ranking_toggle(tmp_path, monkeypatch, capsys):
 
     # env disabled -> legacy output (headings, original order)
     monkeypatch.setenv("DREAMING_CONTEXT_RANKING", "disabled")
-    assert cli.main(["context", "--max-chars", "4096"]) == 0
+    assert cli.main(["context"]) == 0
     legacy = capsys.readouterr().out
     assert "# Memory index" in legacy and "## Topics" in legacy
     assert legacy.index("first") < legacy.index("second")
 
     # CLI flag overrides env -> ranked output (second first)
-    assert cli.main(["context", "--max-chars", "4096", "--context-ranking", "enabled"]) == 0
+    assert cli.main(["context", "--context-ranking", "enabled"]) == 0
     ranked = capsys.readouterr().out
     assert "# Memory index" not in ranked and "## Topics" not in ranked
     assert ranked.index("[[second]]") < ranked.index("[[first]]")
 
     # env enabled -> ranked output too
     monkeypatch.setenv("DREAMING_CONTEXT_RANKING", "enabled")
-    assert cli.main(["context", "--max-chars", "4096"]) == 0
+    assert cli.main(["context"]) == 0
     assert capsys.readouterr().out == ranked
 
     # config disabled via CLI overrides env enabled
-    assert cli.main(["context", "--max-chars", "4096", "--context-ranking", "disabled"]) == 0
+    assert cli.main(["context", "--context-ranking", "disabled"]) == 0
     assert capsys.readouterr().out == legacy
 
 

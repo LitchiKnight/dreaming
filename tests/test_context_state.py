@@ -137,6 +137,24 @@ def test_context_state_write_failure_does_not_mask_exit_code(tmp_path, monkeypat
     assert run_context(missing_cfg, out_path=tmp_path / "x.txt", err=err2) == 3
     assert "Warning: could not write context state file" in err2.getvalue()
 
+    # An unexpected error while building also writes a failed state (exit 1) when the
+    # state file itself can be written.
+    monkeypatch.undo()
+    cfg3 = make_config(
+        tmp_path,
+        memory_dir=mem,
+        context_state_file=tmp_path / "cache3" / "context_refresh.json",
+    )
+    monkeypatch.setattr(
+        "dreaming.context.build_context",
+        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")),
+    )
+    err3 = io.StringIO()
+    assert run_context(cfg3, out_path=tmp_path / "y.txt", err=err3) == 1
+    state3 = json.loads(Path(cfg3.context_state_file).read_text(encoding="utf-8"))
+    assert state3["status"] == "failed" and state3["exit_code"] == 1
+    assert "boom" in state3["error"]
+
 
 def test_context_stdout_mode_writes_no_state_file(tmp_path, monkeypatch, capsys):
     monkeypatch.delenv("DREAMING_API_KEY", raising=False)

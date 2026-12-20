@@ -258,6 +258,10 @@ def run_context(
         error_text = redact_secret(str(exc), config.api_key)
         print(f"Error: {error_text}", file=err)
         exit_code = EXIT_CONTEXT_ERROR
+    except Exception as exc:  # noqa: BLE001 - still record a failed context refresh state
+        error_text = redact_secret(f"{type(exc).__name__}: {exc}", config.api_key)
+        print(f"Error: {error_text}", file=err)
+        exit_code = 1
     else:
         if target is not None:
             try:

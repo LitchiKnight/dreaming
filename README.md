@@ -174,9 +174,11 @@ python3 run_dream.py nightly --from claude-code --source ~/.claude/projects
 
 - 状态与日志默认在 `~/.cache/dreaming/`；未成功时不会推进窗口，下一晚重试。失败尝试也可能已部分更新记忆、
   重试会重新处理整个窗口并再次计费（可用 `versions` 查看/回滚），详见 [docs/implementation.md](docs/implementation.md)。
-- **内置导出的两阶段预算预检**：`nightly --from claude-code` 在导出前先按原始 `.jsonl` 文件大小做保守预估
-  （可能远高于实际，超过 `--budget-usd` 会在导出前 exit 4 停止），导出后再按纯文本 transcript 复算一次；
-  首次运行可按需临时提高 `--budget-usd`，详见 [docs/deployment.md](docs/deployment.md)。
+- **内置导出的两阶段预算预检**：`nightly --from claude-code` 在导出前用与真实导出相同的 adapter/renderer 在内存中
+  渲染将导出的 transcript，按投影文本大小预估（不再用原始 `.jsonl` 大小；超过 `--budget-usd` 会在创建任何 records/
+  导出目录前 exit 4 停止），导出后再按实际纯文本 transcript 复算一次；可用
+  `estimate --from claude-code --source ...` 离线预览同一口径（不创建任何文件），详见
+  [docs/deployment.md](docs/deployment.md)。
 - **隐私提醒**：`--source ~/.claude/projects` 会递归读取所有会话日志（含 bot/其他 agent），transcript 原文会发送给你
   配置的 API 端点；日志、`records/` 与导出副本可能含摘录且不会自动清理。部署前请审阅来源范围并定期清理。
 
@@ -227,12 +229,17 @@ python3 run_dream.py versions redact --secret-file ~/.secrets.txt [--include-rec
 ```bash
 python3 run_dream.py estimate
 python3 run_dream.py estimate --transcripts path/to/transcripts --budget-usd 0.20
+# 预览 nightly --from claude-code 的投影预估（离线只读，不写任何文件）
+python3 run_dream.py estimate --from claude-code --source ~/.claude/projects --budget-usd 5
+python3 run_dream.py estimate --from claude-code --source ~/.claude/projects --since 2026-12-19T00:00:00Z
 ```
 
-按 transcript 大小与模型价目估算本次运行费用；`run` 与有候选的 `nightly` 会自动执行同一预算闸门，预估超过
-`--budget-usd` 时不创建任何文件、不调用 LLM 并以退出码 4 结束。内置导出模式（`nightly --from claude-code`）
-会先在导出前按原始源文件做保守预估、导出后再按导出文件复算（两者都可能高于实际），详见
-[docs/deployment.md](docs/deployment.md)；公式与细节见 [docs/implementation.md](docs/implementation.md)。
+按 transcript 大小与模型价目估算本次运行费用（近似值，以实际 API usage 为准）；`run` 与有候选的 `nightly` 会自动执行
+同一预算闸门，预估超过 `--budget-usd` 时不创建任何文件、不调用 LLM 并以退出码 4 结束。内置导出模式（`nightly --from
+claude-code`）的导出前预检基于**投影导出文本**大小（内存中用同一 adapter/renderer 渲染，不再用原始 `.jsonl` 大小），
+导出后再按实际导出文件复算；`estimate --from/--source` 可离线预览同一口径（未给 `--since` 时采用与 nightly 相同的
+state `last_run`/24 小时窗口），详见 [docs/deployment.md](docs/deployment.md)；公式与细节见
+[docs/implementation.md](docs/implementation.md)。
 
 ## 输出与安全性
 

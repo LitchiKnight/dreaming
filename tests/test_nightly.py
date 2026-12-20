@@ -854,3 +854,66 @@ def test_nightly_input_errors_exit_3_and_do_not_advance(tmp_path):
     assert state["last_run"] is None and state["last_status"] == "failed" and state["last_exit_code"] == 3
     assert not Path(cfg.records_dir).exists() and not cfg.memory_dir.exists()
     assert len(log_files(cfg)) == 1
+
+
+def test_nightly_export_precheck_uses_projected_sizes_not_raw_jsonl(tmp_path):
+    """F1: raw JSONL size would exceed the budget, but the projected export text does not."""
+    from dreaming.estimate import estimate_files
+    from dreaming.exporters.command import project_export_sessions
+
+    src = tmp_path / "cc-source"
+    transcripts = tmp_path / "t"
+    transcripts.mkdir()
+    path = write_cc_source(src, "s1.jsonl", "s1", "2026-12-19T10:00:00Z", "visible text", mtime=T1 - timedelta(days=3))
+    # Append a huge skipped internal row + thinking block so raw JSONL dwarfs the export.
+    entries = json.loads("[" + ",".join(path.read_text().splitlines()) + "]")
+    entries.append({
+        "type": "internal-request-dump",
+        "isSidechain": False,
+        "sessionId": "s1",
+        "timestamp": "2026-12-19T10:00:00Z",
+        "uuid": "u9",
+        "payload": {"thinking": "z" * 400_000},
+    })
+    entries[1]["message"]["content"] = [{"type": "thinking", "thinking": "y" * 200_000}, {"type": "text", "text": "noted"}]
+    path.write_text("\n".join(json.dumps(e) for e in entries) + "\n", encoding="utf-8")
+    raw_size = path.stat().st_size
+
+    projected = project_export_sessions(
+        source_name="claude-code",
+        source_path=src,
+        since=datetime(2026, 12, 18, 12, 0, tzinfo=UTC),
+        now=T1,
+    )
+    assert len(projected) == 1
+    projected_size = projected[0]["size"]
+    assert projected_size < raw_size / 100
+
+    probe_cfg = nightly_cfg(tmp_path, transcripts, "probe", budget_usd=0.10)
+    raw_est = estimate_files([("s1.jsonl", raw_size)], probe_cfg, T1)
+    proj_est = estimate_files([("s1.txt", projected_size)], probe_cfg, T1, basis="projected_export")
+    assert raw_est["within_budget"] is False  # the old raw-JSONL pre-check would have blocked
+    assert proj_est["within_budget"] is True
+
+    cfg = nightly_cfg(tmp_path, transcripts, "1", budget_usd=0.10)
+    exported_path = tmp_path / "records" / "20261219T120000Z" / "transcripts_exported" / "s1.txt"
+    code, out, err, llm, runner = success_run(
+        cfg,
+        Clock(T1),
+        [exported_path.resolve()],
+        runner_names=["s1.txt"],
+        from_source="claude-code",
+        source_path=str(src),
+    )
+    assert code == 0, err + out
+    assert "Pre-export budget check (projected exported transcript sizes" in out
+    assert "Estimate basis: projected exported transcripts" in out
+    rec = latest_record_dir(cfg)
+    report = json.loads((rec / "report.json").read_text())
+    # Post-export re-estimate (actual exported file size) matches the projection exactly.
+    assert report["estimate"]["total_bytes"] == projected_size
+    assert report["estimate"]["cost_usd"]["total"] == pytest.approx(proj_est["cost_usd"]["total"])
+    exported_file = rec / "transcripts_exported" / "s1.txt"
+    assert exported_file.stat().st_size == projected_size
+    kb = int(round(projected_size / 1000.0))
+    assert out.count(f"1 transcript, {kb:,} KB in all") == 2

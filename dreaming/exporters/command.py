@@ -77,6 +77,52 @@ def plan_export(
     return rows
 
 
+def project_export_sessions(
+    *,
+    source_name: str,
+    source_path: Path | str,
+    since: datetime | None = None,
+    settle_seconds: int = 0,
+    now: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """Render the sessions an export would write entirely in memory (no files).
+
+    Uses the same adapter ``discover``/``parse`` and ``render_session`` logic as
+    :func:`export_sessions`, so the returned ``size`` (UTF-8 bytes of the rendered
+    canonical transcript) is exactly what the export would write for each session.
+    Returns a list of ``{"source_path", "output_name", "session_id", "size", "events"}``
+    dicts for exportable sessions (parse skips and skip reasons are omitted, matching
+    what ``export_sessions`` would actually write).
+    """
+    adapter = get_adapter(source_name)
+    now = now or datetime.now(UTC)
+    source_arg = Path(source_path).expanduser()
+    candidates: list[Candidate] = adapter.discover(
+        source_arg, since=since, settle_seconds=settle_seconds, now=now
+    )
+    taken: set[str] = set()
+    projected: list[dict[str, Any]] = []
+    for candidate in candidates:
+        if candidate.skip_reason:
+            continue
+        result = adapter.parse(candidate)
+        if result.session is None:
+            continue
+        session = result.session
+        output_name = safe_output_filename(session.session_id, taken)
+        rendered = render_session(session)
+        projected.append(
+            {
+                "source_path": str(Path(candidate.source_path).resolve()),
+                "output_name": output_name,
+                "session_id": session.session_id,
+                "size": len(rendered.encode("utf-8")),
+                "events": sum(len(t.events) for t in session.threads),
+            }
+        )
+    return projected
+
+
 def export_sessions(
     *,
     source_name: str,

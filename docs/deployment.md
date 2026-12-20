@@ -124,27 +124,28 @@ launchctl bootout gui/$(id -u)/com.example.dreaming.nightly
 
 ## 4. 首次运行与两阶段预算预检
 
-内置导出模式 `nightly --from claude-code --source ...` 的预算闸门分两步：
+内置导出模式 `nightly --from claude-code --source ...` 的预算闸门分两步，预检口径与导出后一致：
 
-1. **导出前保守预估**：在创建导出/记录目录之前，用**原始源 `.jsonl` 文件大小**套用 `estimate` 同一公式
-   （`bytes/3` 估 token 等）。原始 JSONL 含有大量 JSON 结构、元数据以及不会被导出的内容，因此这个值只是
-   很保守的上限，**可能远高于**实际；超过 `--budget-usd` 时以 exit 4 停止并打印
-   `stopping before export and dream`。
-2. **导出后复算**：导出为规范纯文本 transcript 后，再按导出文件大小复算一次；若这次超过预算，同样在调用 LLM
+1. **导出前投影预估**：在创建任何导出/记录目录之前，使用与真实导出相同的 adapter 解析 + renderer 渲染逻辑，
+   在**内存中**把每个将导出的 session 渲染成规范纯文本 transcript 并取其字节数（不落盘、不建目录），用这些
+   投影大小套用 `estimate` 同一公式、价目与 `--budget-usd`。输出带 `Estimate basis: projected exported
+   transcripts` 标注。超过 `--budget-usd` 时以 exit 4 停止（此时**不会创建** `records/`、导出文件或记忆目录），
+   打印 `stopping before export and dream`。不再使用原始 `.jsonl` 文件大小（原始 JSONL 含大量 JSON 结构、元数据
+   和不会被导出的内容，过去会把正常首跑误拦，例如原始 43.8MB 曾估 $12.22 而导出文本仅约 $2.00 量级）。
+2. **导出后复算**：导出为规范纯文本 transcript 后，再按实际导出文件大小复算一次；若这次超过预算，同样在调用 LLM
    前 exit 4（此时 `records/<ts>/` 里只有导出文件与 `nightly.json`）。
 
-因此：
-
-- 如果导出前保守预估拦下正常首跑（例如原始 43.8MB → 预估 $12.22，而导出后约 $2.00、实际花费约 $0.71），
-  可临时提高 `--budget-usd`（或给 `nightly` 传更大的 `--budget-usd`）再跑；真正约束运行中花费的是导出后复算和
-  运行中的预算保护。
-- 想先看导出后口径：用 `export` 到一个**临时目录**再 `estimate`，例如：
+- 想先看与下次 nightly 预检一致的口径（离线、只读、不创建任何文件/目录、不需要 key）：
   ```bash
-  python3 run_dream.py export --from claude-code --source ~/.claude/projects --out /tmp/dreaming-export-check
-  python3 run_dream.py estimate --transcripts /tmp/dreaming-export-check --budget-usd 5
-  rm -rf /tmp/dreaming-export-check   # 临时导出含 transcript 原文，用完立即删除
+  python3 run_dream.py estimate --from claude-code --source ~/.claude/projects --budget-usd 5
+  # 可选：--since 仅当次生效；未给时用 nightly_state 的 last_run，否则启动时间 - 24h
+  python3 run_dream.py estimate --from claude-code --source ~/.claude/projects \
+    --since 2026-12-19T00:00:00Z --settle-seconds 30 --budget-usd 5
   ```
-  `estimate` 目前只接受 `--transcripts` / `--budget-usd`，不直接支持 `--from claude-code`。
+  输出标有 projected exported transcripts 预估；超预算同样 exit 4，但不写任何文件。预估为近似值，以实际 API usage 为准
+  （公式本身偏保守，通常高于实际花费；运行中另有 `UsageLedger` 预算保护）。
+- 旧的 `export` 到临时目录再 `estimate --transcripts` 的做法已不再需要（临时导出含 transcript 原文）；如仍需
+  导出目录本身，请自行清理。
 - 首次手动运行建议不加 `--since`（处理最近 24 小时），确认 `report.json`、`report.md`、`memory_store/` 与
   `nightly.json` 后再交给定时任务。
 

@@ -180,8 +180,9 @@ python3 run_dream.py nightly --since 2026-12-01T00:00:00Z
   导出最后活动时间 ≥ since 的 session 到本次 `records/<时间戳>/transcripts_exported/`（0700/0600），再作为候选进入流程。
   `--from/--source` 与 `--transcripts` **二选一**（同时给或只给半个参数 → 配置错误 exit 2）。导出 0 个 session 视为
   Nothing to distill（exit 0、推进状态、不调 LLM）。`--dry-run` 与 `--from/--source` 一起用时不写任何文件，只列出窗口与
-  「将导出的 session（源文件 → 输出名）或跳过原因」。内置导出还有两阶段预算预检：导出前先按原始源 `.jsonl` 大小
-  做保守预估（可能远高于实际），导出后按导出文件复算（详见 §8 与 [deployment.md](deployment.md)）。
+  「将导出的 session（源文件 → 输出名）或跳过原因」。内置导出有两阶段预算预检：导出前用与真实导出相同的 adapter 解析 +
+  renderer 渲染逻辑在**内存中**计算每个将导出 session 的规范纯文本 transcript 字节数（不落盘、不建目录），按这些
+  投影大小估算；导出后再按实际导出的 transcript 文件大小复算（详见 §8 与 [deployment.md](deployment.md)）。
 - **Nothing to distill**：无候选时不调 LLM、不建记忆/记录目录，打印
   `Nothing to distill: no transcript modified since <since>`，状态 `last_status="nothing"`、`last_run` 推进，exit 0。
 - **失败重试窗口与部分更新**：任何非 0（LLM/run 失败、预算超限、输入错误、导出失败、配置错误等）**不推进 `last_run`**，
@@ -286,11 +287,15 @@ python3 run_dream.py versions redact --secret-file ~/.secrets.txt [--replacement
 
 ## 8. 运行前费用预估（`estimate`）与预算闸门
 
-`estimate` 只做输入校验与预估并打印，**不需要 API key 和 base_url、不联网、不创建任何文件**（需要模型配置，用于按模型计价）：
+`estimate` 只做输入校验与预估并打印，**不需要 API key 和 base_url、不联网、不创建任何文件/目录**（需要模型配置，用于按模型计价）：
 
 ```bash
 python3 run_dream.py estimate
 python3 run_dream.py estimate --transcripts path/to/transcripts --budget-usd 0.20
+# 预览内置导出源的投影预估（与 nightly --from 的导出前预检同一口径，不写任何文件）
+python3 run_dream.py estimate --from claude-code --source ~/.claude/projects --budget-usd 5
+python3 run_dream.py estimate --from claude-code --source ~/.claude/projects \
+  --since 2026-12-19T00:00:00Z --settle-seconds 30 --budget-usd 5
 ```
 
 预估公式（近似值，以实际 API usage 为准，输入按缓存未命中价、输出按输出价、按调用时刻 UTC 的 off-peak/peak list price 计）：
@@ -314,17 +319,24 @@ Budget: $5.00 — within budget.
 
 实际 DeepSeek 实测示例集约 `$0.18–0.21`，与预估同量级（公式偏保守）。`run`（及有候选的 `nightly`）在配置校验与输入校验
 （含 >500 文件）之后、**创建记忆目录/记录目录/任何 LLM 调用之前**自动执行同一预估闸门：预估 > `--budget-usd` 时打印预估与
-超限原因、**不创建任何文件**并退出 4（`estimate` 同样退出 4 提示）；`nightly` 先对源文件大小做保守预估、导出后按导出文件复算；
-若复算超预算，在创建记忆目录/LLM 前退出 4（此时 records 目录只有导出文件与 `nightly.json`）。运行中的预算保护
+超限原因、**不创建任何文件**并退出 4（`estimate` 同样退出 4 提示）；`nightly` 在导出前按投影文本大小预估、导出后按实际导出
+文件复算，若复算超预算，在创建记忆目录/LLM 前退出 4（此时 records 目录只有导出文件与 `nightly.json`）。运行中的预算保护
 （`UsageLedger.ensure_budget`）保留不变。`report.json` 的 `estimate` 段记录预估 tokens/费用/最贵文件/价期/预算与是否超限，
 `report.md` 与终端把预估与实际 usage/费用按角色并排展示。
 
-**内置导出的两阶段预检**：`nightly --from claude-code --source ...` 在导出前按**原始源 `.jsonl` 文件大小**套用同一公式
-做保守上限（原始 JSONL 含大量 JSON 结构、元数据及不会被导出的内容，结果可能远高于导出后与实际；超过 `--budget-usd`
-时在任何导出/记录目录创建前 exit 4，并打印 `stopping before export and dream`）；导出成规范纯文本 transcript 后，再按
-导出文件大小复算一次，超预算仍在调用 LLM 前 exit 4。`estimate` 当前只接受 `--transcripts` / `--budget-usd`，不直接支持
-`--from claude-code`；需要导出后口径时可临时 `export` 到临时目录再用 `estimate --transcripts` 查看（临时导出含 transcript
-原文，用完立即删除）。详见 [deployment.md](deployment.md)。
+**口径统一（投影导出文本）**：内置导出前不再用原始 `.jsonl` 文件大小（原始 JSONL 含大量 JSON 结构、元数据、工具调用与
+thinking 块及不会被导出的内容，会大幅高估）。预检在与真实导出相同的 adapter 解析 + renderer 渲染逻辑下，把每个将导出
+session 的规范纯文本 transcript **在内存中**渲染并取 UTF-8 字节数（不落盘、不建目录、不修改源文件），把这些投影大小交给
+`estimate_files`（同一公式/价格/预算）；输出带 `Estimate basis: projected exported transcripts ...` 标注。导出完成后仍按实际
+导出的 transcript 文件大小复算并执行闸门（`records/<ts>/` 只在导出前预检通过后才创建；预检超预算时 exit 4 且不创建任何
+导出/记录目录，打印 `stopping before export and dream`）。投影预检与导出后复算基于同一份渲染文本，量级一致；预估值仍是
+近似值，以实际 API usage 为准。
+
+`estimate --from SOURCE --source PATH` 离线只读地预览同一投影口径：支持 `--since ISO`（仅当次）、`--settle-seconds N`（默认 0）
+与 `--budget-usd X`（超预算 exit 4）；未给 `--since` 时采用与 `nightly` 相同的窗口解析：`nightly_state_file` 可读且有
+`last_run` 则用之，否则启动时间 - 24h。`--from/--source` 与 `--transcripts` 二选一（同时给、只给一半 → exit 2）；未知 source
+→ exit 2；source 不存在 → exit 3；无参默认仍估算示例 transcripts。注意 `estimate` 需要模型名（用于计价），但始终不需要 API key，
+也不写导出/记录/状态文件。详见 [deployment.md](deployment.md)。
 
 ## 9. 输出与运行记录
 

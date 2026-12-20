@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import math
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -66,8 +66,19 @@ def _file_item(item: Any) -> tuple[str, int]:
     return path.name, path.stat().st_size
 
 
-def estimate_files(files: Any, config: Config, now: datetime | None = None) -> dict[str, Any]:
-    """Compute the deterministic pre-run cost estimate for ``files`` at ``now``."""
+def estimate_files(
+    files: Any,
+    config: Config,
+    now: datetime | None = None,
+    *,
+    basis: str = "transcripts",
+) -> dict[str, Any]:
+    """Compute the deterministic pre-run cost estimate for ``files`` at ``now``.
+
+    ``basis`` is ``"transcripts"`` for plain transcript files, or
+    ``"projected_export"`` when ``files`` are sizes of transcripts projected by the
+    export adapter/renderer in memory (same formula, same pricing).
+    """
     now = _as_utc(now) if now is not None else datetime.now(UTC)
     items = sorted((_file_item(item) for item in files), key=lambda entry: entry[0])
     file_count = len(items)
@@ -155,6 +166,7 @@ def estimate_files(files: Any, config: Config, now: datetime | None = None) -> d
         },
         "budget_usd": float(config.budget_usd),
         "within_budget": bool(within_budget),
+        "basis": basis,
         "notes": notes,
     }
 
@@ -170,10 +182,13 @@ def format_estimate_lines(est: dict[str, Any]) -> list[str]:
     total = float(costs.get("total", 0.0))
     kb = int(round(total_bytes / 1000.0))
     plural = "transcript" if n == 1 else "transcripts"
-    lines = [
-        f"{n} {plural}, {kb:,} KB in all (about {approx:,} tokens).",
-        f"Estimated cost (DeepSeek list price, {period}): ${total:.2f} total",
-    ]
+    lines = [f"{n} {plural}, {kb:,} KB in all (about {approx:,} tokens)."]
+    if est.get("basis") == "projected_export":
+        lines.append(
+            "Estimate basis: projected exported transcripts (rendered in memory with the "
+            "export adapter/renderer; no files written)."
+        )
+    lines.append(f"Estimated cost (DeepSeek list price, {period}): ${total:.2f} total")
     most = est.get("most_expensive_file") or {}
     most_suffix = ""
     if most.get("name"):
@@ -218,18 +233,107 @@ def run_estimate(
     out: TextIO | None = None,
     err: TextIO | None = None,
     now_fn=None,
+    from_source: str | None = None,
+    source_path: str | None = None,
+    since_text: str | None = None,
+    settle_seconds: int | None = None,
+    transcripts_explicit: bool = False,
 ) -> int:
-    """``estimate`` subcommand: validate inputs and print the estimate (no side effects)."""
+    """``estimate`` subcommand: validate inputs and print the estimate (no side effects).
+
+    With no ``--from``/``--source`` it estimates the ``--transcripts`` directory exactly
+    as before.  With ``--from SOURCE --source PATH`` it projects the sessions the
+    built-in export would write (same adapter + renderer, rendered only in memory) and
+    estimates those transcript sizes, using the same window resolution as ``nightly``.
+    """
     from .orchestrator import InputError, discover_transcripts
+    from .fsutil import iso_utc, parse_iso_utc
 
     out = out or sys.stdout
     err = err or sys.stderr
+    has_from = from_source is not None
+    has_source = source_path is not None
+    if has_from != has_source:
+        print("Error: --from and --source must be given together.", file=err)
+        return EXIT_CONFIG
+    if has_from and transcripts_explicit:
+        print(
+            "Error: use either --from/--source or --transcripts, not both.",
+            file=err,
+        )
+        return EXIT_CONFIG
+    now = now_fn() if now_fn is not None else datetime.now(UTC)
+
+    if has_from:
+        assert from_source is not None and source_path is not None
+        settle = 0 if settle_seconds is None else settle_seconds
+        if isinstance(settle, bool) or not isinstance(settle, int) or settle < 0:
+            print("Error: --settle-seconds must be an integer >= 0.", file=err)
+            return EXIT_CONFIG
+        from .nightly import DEFAULT_WINDOW_HOURS, NightlyStateError, load_state
+
+        if since_text is not None:
+            try:
+                since = parse_iso_utc(since_text)
+            except (ValueError, TypeError):
+                print(
+                    f"Error: invalid --since timestamp {since_text!r}; use ISO-8601 "
+                    "(for example 2026-12-19T00:00:00Z).",
+                    file=err,
+                )
+                return EXIT_CONFIG
+            since_source = "cli"
+        else:
+            prev_state = None
+            try:
+                prev_state = load_state(config.nightly_state_file)
+            except (NightlyStateError, OSError, ValueError):
+                prev_state = None
+            if prev_state is not None and prev_state.get("last_run"):
+                since = parse_iso_utc(prev_state["last_run"])
+                since_source = "state"
+            else:
+                since = now - timedelta(hours=DEFAULT_WINDOW_HOURS)
+                since_source = "default_24h"
+
+        from .exporters import UnknownSourceError, get_adapter
+        from .exporters.base import SourceError
+        from .exporters.command import project_export_sessions
+
+        try:
+            get_adapter(from_source)
+            projected = project_export_sessions(
+                source_name=from_source,
+                source_path=source_path,
+                since=since,
+                settle_seconds=settle,
+                now=now,
+            )
+        except UnknownSourceError as exc:
+            print(f"Error: {exc.args[0] if exc.args else exc}", file=err)
+            return EXIT_CONFIG
+        except SourceError as exc:
+            print(f"Error: {exc}", file=err)
+            return EXIT_INPUT
+        files = [(item["output_name"], item["size"]) for item in projected]
+        est = estimate_files(files, config, now, basis="projected_export")
+        print(f"Source: {from_source} ({Path(source_path).expanduser().resolve()})", file=out)
+        print(f"Nightly window since: {iso_utc(since)} (source: {since_source})", file=out)
+        print_estimate(est, out)
+        if not est["within_budget"]:
+            print(
+                f"Error: estimated cost ${est['cost_usd']['total']:.4f} exceeds budget "
+                f"${config.budget_usd:.2f} (exit {EXIT_BUDGET}).",
+                file=err,
+            )
+            return EXIT_BUDGET
+        return EXIT_OK
+
     try:
         files, _skipped = discover_transcripts(config.transcripts)
     except InputError as exc:
         print(f"Error: {exc}", file=err)
         return EXIT_INPUT
-    now = now_fn() if now_fn is not None else datetime.now(UTC)
     est = estimate_files(files, config, now)
     print_estimate(est, out)
     if not est["within_budget"]:

@@ -27,7 +27,7 @@ from .config import Config, redact_secret
 from .estimate import estimate_files, print_estimate
 from .exporters import UnknownSourceError, get_adapter
 from .exporters.base import SourceError
-from .exporters.command import export_sessions, plan_export
+from .exporters.command import export_sessions, plan_export, project_export_sessions
 from .fsutil import (
     atomic_write_json,
     atomic_write_text,
@@ -812,15 +812,28 @@ def run_nightly(
         )
         return finish_success("nothing", records_dir=None)
 
-    # Conservative pre-export estimate on source sizes, before creating anything.
-    source_sizes: list[tuple[str, int]] = []
-    for row in exportable_rows:
-        try:
-            size = Path(row["source_path"]).stat().st_size
-        except OSError:
-            size = 0
-        source_sizes.append((Path(row["source_path"]).name, size))
-    pre_estimate = estimate_files(source_sizes, config, started)
+    # Pre-export estimate on projected rendered transcript sizes (in memory, no files).
+    try:
+        projected_rows = project_export_sessions(
+            source_name=from_source,
+            source_path=source_path,
+            since=since,
+            settle_seconds=0,
+            now=started,
+        )
+    except UnknownSourceError as exc:
+        print(f"Error: {exc.args[0] if exc.args else exc}", file=tee_err)
+        return finish_failure(EXIT_CONFIG)
+    except SourceError as exc:
+        print(f"Error: {exc}", file=tee_err)
+        return finish_failure(EXIT_INPUT)
+    projected_sizes = [(row["output_name"], row["size"]) for row in projected_rows]
+    pre_estimate = estimate_files(projected_sizes, config, started, basis="projected_export")
+    print(
+        "Pre-export budget check (projected exported transcript sizes, rendered in memory "
+        "with the export adapter/renderer; nothing written yet):",
+        file=tee_out,
+    )
     print_estimate(pre_estimate, tee_out)
     if not pre_estimate["within_budget"]:
         over = float(pre_estimate["cost_usd"]["total"]) - float(config.budget_usd)

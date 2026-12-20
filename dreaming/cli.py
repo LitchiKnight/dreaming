@@ -269,9 +269,39 @@ def build_estimate_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="dreaming estimate",
         description=(
-            "Validate transcripts and print the pre-run cost estimate (formula in README/"
-            "docs). No API key, no network, no LLM calls and no files created."
+            "Validate transcripts (or project a built-in export source with --from/--source) "
+            "and print the pre-run cost estimate (formula in README/docs). No API key, no "
+            "network, no LLM calls and no files created."
         ),
+    )
+    parser.add_argument(
+        "--from",
+        dest="from_source",
+        default=None,
+        metavar="SOURCE",
+        help="Built-in export source (for example claude-code) to project in memory; requires --source and cannot be combined with --transcripts.",
+    )
+    parser.add_argument(
+        "--source",
+        dest="source_path",
+        default=None,
+        metavar="PATH",
+        help="Source file or directory for --from (same discovery/window as nightly --from).",
+    )
+    parser.add_argument(
+        "--since",
+        dest="since",
+        default=None,
+        metavar="ISO",
+        help="Window start for this estimate only (default: nightly state last_run, else start-24h).",
+    )
+    parser.add_argument(
+        "--settle-seconds",
+        dest="settle_seconds",
+        type=int,
+        default=None,
+        metavar="N",
+        help="Skip source files modified less than N seconds ago (default 0).",
     )
     _add_config_flags(parser, "estimate")
     return parser
@@ -468,7 +498,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         if command == "estimate":
             from .estimate import run_estimate
 
-            return run_estimate(config)
+            return run_estimate(
+                config,
+                from_source=getattr(namespace, "from_source", None),
+                source_path=getattr(namespace, "source_path", None),
+                since_text=getattr(namespace, "since", None),
+                settle_seconds=getattr(namespace, "settle_seconds", None),
+                transcripts_explicit=getattr(namespace, "transcripts", None) is not None,
+            )
         if command == "status":
             from .status import DEFAULT_LAST, run_status
 

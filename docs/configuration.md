@@ -223,12 +223,18 @@ left at its default. This page is the full reference; a test
   in [implementation.md](implementation.md)). If the estimate exceeds `--budget-usd`, the command prints the estimate and
   exits **4** without creating anything (for `nightly`, the state file and log are still
   updated to record the failed attempt). `estimate` runs the same calculation with no
-  side effects. With `nightly --from claude-code --source ...` the gate runs twice: a
-  conservative pre-export estimate on the raw source `.jsonl` file sizes (raw JSONL is not
-  the transcript text and the value may be much higher than actual; exceeding the budget
-  stops before export with exit 4), then a re-estimate on the exported plain-text
-  transcripts before any LLM call. `estimate` currently accepts only `--transcripts`
-  (not `--from`); see [deployment.md](deployment.md) for the two-stage check and workaround.
+  side effects. With `nightly --from claude-code --source ...` the gate runs twice:
+  first an estimate on the **projected exported transcript sizes** — the same adapter
+  parse + renderer logic rendered in memory (no files or directories are created, raw
+  source `.jsonl` sizes are no longer used), labeled `Estimate basis: projected exported
+  transcripts` — and after the real export a re-estimate on the written plain-text
+  transcripts before any LLM call. Both use the same formula/prices/budget; exceeding
+  the budget before export still stops with exit 4 and creates nothing. `estimate
+  --from claude-code --source ... [--since ISO] [--settle-seconds N]` previews exactly
+  the same projected estimate offline, read-only and without creating any files; when
+  `--since` is omitted it resolves the same window as `nightly` (`nightly_state_file`
+  `last_run` if readable, otherwise start-24h). Estimates are approximate (based on
+  sizes; actual API usage is authoritative). See [deployment.md](deployment.md).
 
 ## Subcommand-level options
 
@@ -264,7 +270,10 @@ variables or `.env` entries):
 | `versions redact` | `--secret STRING` | One literal secret string (mutually exclusive with `--secret-file`). |
 | `versions redact` | `--replacement TEXT` | Replacement text (default `[REDACTED]`). |
 | `versions redact` | `--include-records` | Also redact `records/*/memory_before` and `memory_after` snapshot copies. |
-| `estimate` | (run input/budget options) | Accepts `--transcripts`, `--budget-usd` and the model environment variables; no side effects. |
+| `estimate` | `--transcripts DIR` \| `--from SOURCE --source PATH` | Input source: either a transcripts directory (default `example_data/memory_distill/transcripts`) or a built-in export source projected in memory (for example `--from claude-code --source ~/.claude/projects`). Mutually exclusive; giving only one of `--from`/`--source` or both modes exits 2. |
+| `estimate` | `--since ISO` | With `--from`: window start for this estimate only (default: nightly state `last_run`, else start-24h, same as `nightly`). |
+| `estimate` | `--settle-seconds N` | With `--from`: skip source files modified less than N seconds ago (default 0; negative exits 2). |
+| `estimate` | `--budget-usd X` | Budget ceiling for the estimate (config flag; over budget prints the estimate and exits 4). No files are created in any mode. |
 | `status` | `--last N` | Number of most recent runs to show/list (default 10, range 1–1000; out of range exits 2). |
 | `status` | `--kind all\|nightly\|run` | Filter runs by kind (default `all`; `nightly` = records with `nightly.json`, `run` = other records). |
 | `status` | `--json` | Print only the stable `dreaming.status/v1` JSON document to stdout (exit 0 even when failures exist; usage errors exit 2). |
@@ -446,11 +455,23 @@ python run_dream.py versions redact --secret-file ~/.secrets.txt
 ### Estimate cost without running (`estimate`, offline)
 
 `estimate` needs the model settings (for pricing) but no API key/base URL, and creates no files.
+Previews are approximate and based on transcript sizes; actual API usage is authoritative.
 
 ```bash
 python run_dream.py estimate
 python run_dream.py estimate --budget-usd 0.20
+# Preview the built-in export estimate (same projection as nightly's pre-export check):
+python run_dream.py estimate --from claude-code --source ~/.claude/projects --budget-usd 5
+python run_dream.py estimate --from claude-code --source ~/.claude/projects \
+  --since 2026-12-19T00:00:00Z --settle-seconds 30 --budget-usd 5
 ```
+
+With `--from` the source sessions are discovered, parsed and rendered **in memory** with the
+same adapter/renderer as `export`; only projected transcript sizes are measured (no export
+files, records, state or cache files are written). The output includes `Estimate basis:
+projected exported transcripts` and the resolved window (`cli`, `state` from
+`nightly_state_file` `last_run`, or `default_24h`). Estimates remain approximate; actual
+usage reported by the API is authoritative.
 
 ## `.env` example
 

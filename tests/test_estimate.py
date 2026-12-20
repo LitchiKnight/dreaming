@@ -288,3 +288,230 @@ def test_run_estimate_programmatic_respects_budget(tmp_path):
     assert "exceeds budget" in err2.getvalue()
     cfg_missing = make_config(tmp_path, transcripts=tmp_path / "missing")
     assert run_estimate(cfg_missing, out=io.StringIO(), err=io.StringIO()) == EXIT_INPUT
+
+
+# ---------------------------------------------------------------------------
+# F1 + D9: projected export estimate and `estimate --from`
+# ---------------------------------------------------------------------------
+
+
+def _write_cc_session(folder: Path, name: str, session_id: str, ts: str, text: str, *, thinking: str = ""):
+    import os
+
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / name
+    entries = [
+        {
+            "type": "user",
+            "isSidechain": False,
+            "sessionId": session_id,
+            "timestamp": ts,
+            "uuid": "u1",
+            "message": {"role": "user", "content": text},
+        },
+        {
+            "type": "assistant",
+            "isSidechain": False,
+            "sessionId": session_id,
+            "timestamp": ts,
+            "uuid": "u2",
+            "message": {
+                "role": "assistant",
+                "content": [
+                    {"type": "thinking", "thinking": thinking or "internal reasoning"},
+                    {"type": "text", "text": "noted"},
+                ],
+            },
+        },
+    ]
+    # A large internal row that is never exported (used to inflate the raw JSONL size).
+    entries.append(
+        {
+            "type": "internal-request-dump",
+            "isSidechain": False,
+            "sessionId": session_id,
+            "timestamp": ts,
+            "uuid": "u3",
+            "payload": {"blob": "x" * 10},
+        }
+    )
+    path.write_text("\n".join(json.dumps(e) for e in entries) + "\n", encoding="utf-8")
+    ts_epoch = datetime(2026, 12, 19, 10, 0, tzinfo=UTC).timestamp()
+    os.utime(path, (ts_epoch, ts_epoch))
+    return path
+
+
+def test_estimate_from_claude_code_projects_exported_text_and_creates_nothing(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("DREAMING_API_KEY", raising=False)
+    monkeypatch.setattr("dreaming.config.load_dotenv", lambda path: {})
+    for env_name, model_name in TEST_MODEL_ENV.items():
+        monkeypatch.setenv(env_name, model_name)
+    monkeypatch.setenv("DREAMING_NIGHTLY_STATE_FILE", str(tmp_path / "nightly-state.json"))
+    src = tmp_path / "cc-source"
+    # Large skipped thinking/internal content: raw JSONL is much bigger than the export.
+    _write_cc_session(src, "s1.jsonl", "s1", "2026-12-19T10:00:00Z", "visible session one", thinking="z" * 200_000)
+    _write_cc_session(src, "old.jsonl", "old", "2026-11-01T00:00:00Z", "old session")
+
+    from dreaming.exporters.command import export_sessions, project_export_sessions
+
+    projected = project_export_sessions(
+        source_name="claude-code",
+        source_path=src,
+        since=datetime(2026, 12, 19, 0, 0, tzinfo=UTC),
+        now=OFF_PEAK,
+    )
+    assert [p["session_id"] for p in projected] == ["s1"]
+    projected_size = projected[0]["size"]
+    raw_size = (src / "s1.jsonl").stat().st_size
+    assert projected_size < raw_size / 10
+
+    before = set(tmp_path.rglob("*"))
+    code = cli.main(
+        [
+            "estimate",
+            "--from",
+            "claude-code",
+            "--source",
+            str(src),
+            "--since",
+            "2026-12-19T00:00:00Z",
+            "--budget-usd",
+            "5",
+        ]
+    )
+    assert code == 0
+    cap = capsys.readouterr()
+    out = cap.out
+    assert cap.err == ""
+    assert "Estimate basis: projected exported transcripts" in out
+    assert "Source: claude-code" in out
+    assert "Nightly window since: 2026-12-19T00:00:00Z (source: cli)" in out
+    assert f"1 transcript, {int(round(projected_size / 1000.0)):,} KB in all" in out
+    assert "Budget: $5.00 — within budget." in out
+    # Nothing was created anywhere (no export, records, memory, state).
+    after = set(tmp_path.rglob("*"))
+    assert after == before
+    assert not (tmp_path / "records").exists()
+    assert not (tmp_path / "memory_store").exists()
+    assert not (tmp_path / "nightly-state.json").exists()
+
+    # The projected size equals the real export's rendered file size (same adapter/renderer).
+    out_dir = tmp_path / "real-export"
+    manifest = export_sessions(
+        source_name="claude-code",
+        source_path=src,
+        out_dir=out_dir,
+        since=datetime(2026, 12, 19, 0, 0, tzinfo=UTC),
+        now=OFF_PEAK,
+    )
+    exported_file = Path(manifest["exported"][0]["output"])
+    assert exported_file.stat().st_size == projected_size
+    actual_est = estimate_files(
+        [TranscriptFile(path=exported_file, name=exported_file.name, size=exported_file.stat().st_size)],
+        make_config(tmp_path),
+        OFF_PEAK,
+    )
+    projected_est = estimate_files(
+        [("s1.txt", projected_size)], make_config(tmp_path), OFF_PEAK, basis="projected_export"
+    )
+    assert actual_est["total_bytes"] == projected_est["total_bytes"] == projected_size
+    assert actual_est["cost_usd"] == projected_est["cost_usd"]
+
+    # --from estimate window uses nightly state last_run when --since is omitted.
+    state_file = tmp_path / "nightly-state.json"
+    state_file.write_text(
+        json.dumps(
+            {
+                "schema": "dreaming.nightly_state/v1",
+                "last_run": "2026-12-19T00:00:00Z",
+                "last_status": "ok",
+                "last_finished_at": "2026-12-19T00:00:00Z",
+                "last_attempt_at": "2026-12-19T00:00:00Z",
+                "last_exit_code": 0,
+                "last_records_dir": None,
+            }
+        ),
+        encoding="utf-8",
+    )
+    code = cli.main(["estimate", "--from", "claude-code", "--source", str(src), "--budget-usd", "5"])
+    assert code == 0
+    out_state = capsys.readouterr().out
+    assert "Nightly window since: 2026-12-19T00:00:00Z (source: state)" in out_state
+    assert "1 transcript," in out_state
+
+    # Missing/unreadable state falls back to now - 24h (source: default_24h).
+    state_file.unlink()
+    code = cli.main(["estimate", "--from", "claude-code", "--source", str(src), "--budget-usd", "5"])
+    assert code == 0
+    out_default = capsys.readouterr().out
+    assert "(source: default_24h)" in out_default
+
+    # Budget over limit -> exit 4, still no files created.
+    code = cli.main(
+        [
+            "estimate",
+            "--from",
+            "claude-code",
+            "--source",
+            str(src),
+            "--since",
+            "2026-12-19T00:00:00Z",
+            "--budget-usd",
+            "0.001",
+        ]
+    )
+    assert code == 4
+    cap = capsys.readouterr()
+    assert "EXCEEDS budget by" in cap.out
+    assert "exceeds budget" in cap.err
+    assert set(tmp_path.rglob("*")) - {out_dir, *out_dir.rglob("*")} == before
+
+
+def test_estimate_from_cli_errors_exit_codes(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("DREAMING_API_KEY", raising=False)
+    monkeypatch.setattr("dreaming.config.load_dotenv", lambda path: {})
+    for env_name, model_name in TEST_MODEL_ENV.items():
+        monkeypatch.setenv(env_name, model_name)
+    monkeypatch.setenv("DREAMING_NIGHTLY_STATE_FILE", str(tmp_path / "missing-state.json"))
+    src = tmp_path / "cc-source"
+    _write_cc_session(src, "s1.jsonl", "s1", "2026-12-19T10:00:00Z", "hello")
+    transcripts = tmp_path / "transcripts"
+    transcripts.mkdir()
+    (transcripts / "01-a.txt").write_text("USER:\nhi\n", encoding="utf-8")
+
+    cases = [
+        (["estimate", "--from", "claude-code"], 2, "together"),
+        (["estimate", "--source", str(src)], 2, "together"),
+        (
+            [
+                "estimate",
+                "--from",
+                "claude-code",
+                "--source",
+                str(src),
+                "--transcripts",
+                str(transcripts),
+            ],
+            2,
+            "either --from/--source or --transcripts",
+        ),
+        (["estimate", "--from", "nope", "--source", str(src)], 2, "Unknown export source"),
+        (["estimate", "--from", "claude-code", "--source", str(src), "--since", "bad"], 2, "invalid --since"),
+        (
+            ["estimate", "--from", "claude-code", "--source", str(src), "--settle-seconds", "-1"],
+            2,
+            "--settle-seconds",
+        ),
+        (
+            ["estimate", "--from", "claude-code", "--source", str(tmp_path / "missing")],
+            3,
+            "does not exist",
+        ),
+    ]
+    for argv, expected_code, needle in cases:
+        code = cli.main(argv)
+        assert code == expected_code, (argv, code)
+        assert needle in capsys.readouterr().err
+    # No files/dirs were created by any of the failing invocations.
+    assert not (tmp_path / "missing-state.json").exists()
+    assert not (tmp_path / "records").exists()
